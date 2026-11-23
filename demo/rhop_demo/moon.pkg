@@ -12,6 +12,6 @@ options(
   targets: {
     "main.mbt": [ "js" ],
     "main_native.mbt": [ "native" ],
-    "main_wasm.mbt": [ "wasm" ],
+    "main_wasm.mbt": [ "wasm", "wasm-gc" ],
   },
 )

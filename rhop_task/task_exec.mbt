@@ -463,8 +463,8 @@ fn run_cli(
 }
 
 ///|
-/// wasm：无子进程能力（wasm 后端不支持 extern "C"），返回可诊断错误。
-#cfg(target="wasm")
+/// wasm / wasm-gc：无子进程能力（wasm 后端不支持 extern "C"），返回可诊断错误。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn run_cli(
   prog : String,
   args : Array[String],
@@ -472,7 +472,7 @@ fn run_cli(
 ) -> Result[(Int32, String, String), String] {
   let _ = (prog, args, timeout_ms)
   Err(
-    "rhop_task: CLI 执行在 wasm 目标不可用（无子进程能力；native/js 可用）",
+    "rhop_task: CLI 执行在 wasm/wasm-gc 目标不可用（无子进程能力；native/js 可用）",
   )
 }
 
