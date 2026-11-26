@@ -11,7 +11,7 @@
 
 name = "vicTop-cw/RX-MBT"
 
-version = "0.4.6"
+version = "0.4.8"
 
 readme = "README.mbt.md"
 

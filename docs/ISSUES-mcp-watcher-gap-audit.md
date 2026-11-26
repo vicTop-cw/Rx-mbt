@@ -59,6 +59,26 @@
 
 ## ISS-3 · watcher_native 轮询循环零等待，subscribe 即阻塞（比占位更危险）
 
+> **✅ CLOSED（2026-11-25 · T0r76）** —— 原结论已失效且实测坐实，三项子断言逐条处置：
+>
+> | 原文断言 | 处置 |
+> |---|---|
+> | 事实 1「零等待 / busy-scan」 | ❌ **不成立**：目录面已改为 Windows `ReadDirectoryChangesW` 内核事件驱动（C 后台线程 + `moonbit_watch_start/poll/stop`）；单文件面为 C FFI `moonbit_sleep_ms` 真实睡眠轮询（非零间隔）。 |
+> | 事实 2「订阅即阻塞、饿死调度器」 | ⚠️ **按分层设计不修 rx**：`monitor/moon.pkg` 刻意不 import async；同步阻塞闭包由**消费方**在 `@async.with_task_group` 中持有（`mcp-watcher/watch/backend.mbt:383` 的 `spawn_watch_task*`），该处已明写「调用方不应直接 subscribe」。**rx 侧不需要 `@process` 接线**。 |
+> | 事实 3「零覆盖 / 双进程物料未做」 | ✅ **本轮补齐并实测**：`watch_folder_native` 9/9 命中；`watch_file_native` 3/3 命中（modify×2+delete）。另做变异对照证明判据会红。 |
+> | 「修复方向 P2 @async 后台任务」 | ❌ **不适用**：P1 计划的 `@process` 写法已被实现取代——`rhop_task/task_exec.mbt` native 分支走 C FFI `moonbit_cmd_run`；重做接线只会引入第二份实现。 |
+>
+> 证据与读数见 `fist-mbt/reports/2026-11-25-r2-watch-native-two-process-report.md`
+> （含路径、命令、`results.jsonl` 原始落盘与变异对照）。
+>
+> ⚠️ **如实标注的边界**（写入以免误读为「全语义已验」）：
+> 1. `watch_file_native` 的**可达事件集只有 Modified / Removed** —— 订阅时 `fs_stat` 失败即
+>    `on_error(NotFound)` 并返回空订阅，故 `create` 不可达；本轮未断言 create。
+> 2. 删除后 `stopped.val = true`，监听**单向终止**、不可恢复。
+> 3. 事件 `ts` 走虚拟时钟（`watch_clock.advance`），非墙钟。
+>
+> 下方原文保留仅供追溯，不得再作为判断依据。
+
 - **事实 1（零等待）**：`monitor/watcher_native.mbt:157-173` 的
   `while !stopped.val` 循环内唯一"延时"是 :159 `watch_clock.advance(poll_interval_ms)`
   ——**虚拟时钟**推进（内存 O(1)），无任何真实 sleep/wait。

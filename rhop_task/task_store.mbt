@@ -14,8 +14,9 @@
 // changes）」——多个 worker（甚至跨机）不会领到同一条任务；锁租约取
 // `max(全局 lock_ttl, 该任务 timeout_min*60)`，避免长任务被别的 worker 误判失效而重复执行。
 //
-// 目标说明：node:sqlite 仅 js 可用；wasm/native 下所有方法返回可诊断 Err（同签名），
-// 保证 rhop_task 包在三目标可编译。
+// 目标说明：js（node:sqlite）与 native（@sqlite C FFI 绑定，PLAN-2026-11-23 P2）
+// 均真实建库且公共签名同构；wasm / wasm-gc 下所有方法返回可诊断 Err（同签名），
+// 保证 rhop_task 包在各目标可编译。
 // ============================================================================
 
 ///|
@@ -1192,6 +1193,93 @@ pub fn SqliteTaskStore::apply_task(
 //   - 参数统一以 JSON 数组传入，JS 侧展开绑定（只支持 string/number/null/bool）
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 低层基础设施 · sqlite 句柄表（native，@sqlite C FFI 绑定）
+//
+// js 轨把 node:sqlite 实例登记在 globalThis.__rxmbt_sqlite_reg；native 轨
+// （PLAN-2026-11-23 P2）共用同一组低层函数名（sqlite_open / sqlite_exec /
+// sqlite_run / sqlite_all / sqlite_get / sqlite_close / sqlite_last_error）
+// 与同一套 Int64 句柄 + 错误槽协议，业务层零改动。
+// ---------------------------------------------------------------------------
+
+///|
+/// native：句柄登记表（id → Database）。
+#cfg(target="native")
+let ts_db_registry : @ref.Ref[Map[Int64, @sqlite.Database]] =
+  @ref.Ref(Map([], capacity=0))
+
+///|
+/// native：id 序号（从 1 开始；0 为「未打开」哨兵）。
+#cfg(target="native")
+let ts_db_seq : @ref.Ref[Int64] = @ref.Ref(1)
+
+///|
+/// native：最近一次失败原因槽（与 js 的 globalThis.__rxmbt_sqlite_err 协议一致）。
+#cfg(target="native")
+let ts_last_error : @ref.Ref[String] = @ref.Ref("")
+
+///|
+/// native：从登记表取句柄；不存在返回可诊断 Err。
+#cfg(target="native")
+fn ts_db_get(id : Int64) -> Result[@sqlite.Database, String] {
+  match ts_db_registry.val.get(id) {
+    Some(db) => Ok(db)
+    None =>
+      Err(
+        "SqliteTaskStore: unknown native database handle id=\{id}（未打开或已关闭）",
+      )
+  }
+}
+
+///|
+/// native：参数 JSON 数组文本 → SqlValue 数组（解析失败按空参数，与 js 的 `|| "[]"` 一致）。
+#cfg(target="native")
+fn ts_params(params_json : String) -> Array[@sqlite.SqlValue] {
+  let out : Array[@sqlite.SqlValue] = []
+  let parsed = @json.parse(params_json) catch {
+    _ => return out
+  }
+  match parsed {
+    Array(items) =>
+      for item in items {
+        out.push(@sqlite.SqlValue::from_json(item))
+      }
+    _ => ()
+  }
+  out
+}
+
+///|
+/// native：按当前行建行对象（列名为键，与 js 轨 `.all()/.get()` 行形同构）。
+#cfg(target="native")
+fn ts_row_of(s : @sqlite.Statement) -> Json {
+  let col_count = s.column_count()
+  let m : Map[String, Json] = Map([], capacity=col_count)
+  for i in 0..<col_count {
+    m[s.column_name(i)] = s.column(i).to_json()
+  }
+  Json::object(m)
+}
+
+///|
+/// native：step 循环 → 行对象数组；查询出错返回 Err。
+#cfg(target="native")
+fn ts_rows_of(
+  db : @sqlite.Database,
+  s : @sqlite.Statement,
+) -> Result[Array[Json], String] {
+  let out : Array[Json] = []
+  while s.step() {
+    out.push(ts_row_of(s))
+  }
+  // step 循环正常结束 = SQLITE_DONE（step 成功码是 DONE 而非 OK）
+  if db.errcode() != @sqlite.SQLITE_DONE {
+    Err("查询执行失败: " + @utf8.decode_lossy(db.errmsg()))
+  } else {
+    Ok(out)
+  }
+}
+
 ///|
 /// 打开数据库（返回句柄 id；失败 -1）。
 ///
@@ -1271,14 +1359,50 @@ fn sqlite_open(
 }
 
 ///|
-/// 非 js：无 node:sqlite，恒失败（调用方据此返回可诊断 Err）。
-#cfg(not(target="js"))
+/// native：@sqlite 开库并套用 PRAGMA（PLAN-2026-11-23 P2）：busy_timeout、
+/// journal_mode（失败自动降级 DELETE，与 js 轨 C2 BUG-6 语义一致）、synchronous；
+/// 成功后登记句柄返回 id；失败返回 -1 并把原因写进错误槽。
+#cfg(target="native")
 fn sqlite_open(
   path : String,
   journal_mode : String,
   synchronous : String,
   busy_timeout_ms : Int32,
 ) -> Int64 {
+  match @sqlite.Database::open(path) {
+    None => {
+      ts_last_error.val =
+        "打开 native 数据库失败 \{path}（父目录不存在或无权限）"
+      -1L
+    }
+    Some(db) => {
+      let _ = db.busy_timeout(busy_timeout_ms)
+      if !db.exec("PRAGMA journal_mode = " + journal_mode) {
+        // WAL 设置失败（网络盘 / 9p 常见）→ 降级 DELETE
+        let _ = db.exec("PRAGMA journal_mode = DELETE")
+      }
+      let _ = db.exec("PRAGMA synchronous = " + synchronous)
+      let id = ts_db_seq.val
+      ts_db_seq.val = id + 1L
+      let m = ts_db_registry.val.copy()
+      m[id] = db
+      ts_db_registry.val = m
+      ts_last_error.val = ""
+      id
+    }
+  }
+}
+
+///|
+/// wasm / wasm-gc：无数据库能力，恒失败（调用方据此返回可诊断 Err）。
+#cfg(any(target="wasm", target="wasm-gc"))
+fn sqlite_open(
+  path : String,
+  journal_mode : String,
+  synchronous : String,
+  busy_timeout_ms : Int32,
+) -> Int64 {
+  let _ = (path, journal_mode, synchronous, busy_timeout_ms)
   -1L
 }
 
@@ -1290,8 +1414,28 @@ fn sqlite_exec(id : Int64, sql : String) -> Bool {
 }
 
 ///|
-/// 非 js：恒失败。
-#cfg(not(target="js"))
+/// native：db.exec；失败把原因写进错误槽。
+#cfg(target="native")
+fn sqlite_exec(id : Int64, sql : String) -> Bool {
+  match ts_db_get(id) {
+    Err(msg) => {
+      ts_last_error.val = msg
+      false
+    }
+    Ok(db) =>
+      if db.exec(sql) {
+        ts_last_error.val = ""
+        true
+      } else {
+        ts_last_error.val = "SQL 执行失败: " + @utf8.decode_lossy(db.errmsg())
+        false
+      }
+  }
+}
+
+///|
+/// wasm / wasm-gc：恒失败。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn sqlite_exec(id : Int64, sql : String) -> Bool {
   false
 }
@@ -1304,8 +1448,53 @@ fn sqlite_run(id : Int64, sql : String, params_json : String) -> String {
 }
 
 ///|
-/// 非 js：返回空串（调用方当成错误）。
-#cfg(not(target="js"))
+/// native：写语句，返回 `{"changes":n,"lastInsertRowid":n}`（与 js 轨同形）。
+#cfg(target="native")
+fn sqlite_run(id : Int64, sql : String, params_json : String) -> String {
+  match ts_db_get(id) {
+    Err(msg) => {
+      ts_last_error.val = msg
+      ""
+    }
+    Ok(db) =>
+      match db.prepare(sql) {
+        None => {
+          ts_last_error.val = "prepare 失败: " + @utf8.decode_lossy(db.errmsg())
+          ""
+        }
+        Some(s) =>
+          if !s.bind_all(ts_params(params_json)) {
+            s.finalize()
+            ts_last_error.val =
+              "参数绑定失败: " + @utf8.decode_lossy(db.errmsg())
+            ""
+          } else {
+            // 写语句成功 = SQLITE_DONE（execute 已含 DONE 判据），失败时 errcode 留原始错误码
+            if !s.execute() {
+              s.finalize()
+              ts_last_error.val =
+                "SQL 执行失败: " + @utf8.decode_lossy(db.errmsg())
+              ""
+            } else {
+              let changes = db.changes()
+              let last_id = db.last_insert_rowid()
+              s.finalize()
+              ts_last_error.val = ""
+              Json::stringify(
+                Json::object({
+                  "changes": Json::number(changes.to_double()),
+                  "lastInsertRowid": Json::number(last_id.to_double()),
+                }),
+              )
+            }
+          }
+      }
+  }
+}
+
+///|
+/// wasm / wasm-gc：返回空串（调用方当成错误）。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn sqlite_run(id : Int64, sql : String, params_json : String) -> String {
   ""
 }
@@ -1318,8 +1507,47 @@ fn sqlite_all(id : Int64, sql : String, params_json : String) -> String {
 }
 
 ///|
-/// 非 js：返回空串。
-#cfg(not(target="js"))
+/// native：多行查询，返回 JSON 数组文本（行形与 js 轨同构：列名为键的对象）。
+#cfg(target="native")
+fn sqlite_all(id : Int64, sql : String, params_json : String) -> String {
+  match ts_db_get(id) {
+    Err(msg) => {
+      ts_last_error.val = msg
+      ""
+    }
+    Ok(db) =>
+      match db.prepare(sql) {
+        None => {
+          ts_last_error.val = "prepare 失败: " + @utf8.decode_lossy(db.errmsg())
+          ""
+        }
+        Some(s) =>
+          if !s.bind_all(ts_params(params_json)) {
+            s.finalize()
+            ts_last_error.val =
+              "参数绑定失败: " + @utf8.decode_lossy(db.errmsg())
+            ""
+          } else {
+            match ts_rows_of(db, s) {
+              Ok(rows) => {
+                s.finalize()
+                ts_last_error.val = ""
+                Json::stringify(Json::array(rows))
+              }
+              Err(msg) => {
+                s.finalize()
+                ts_last_error.val = msg
+                ""
+              }
+            }
+          }
+      }
+  }
+}
+
+///|
+/// wasm / wasm-gc：返回空串。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn sqlite_all(id : Int64, sql : String, params_json : String) -> String {
   ""
 }
@@ -1332,8 +1560,53 @@ fn sqlite_get(id : Int64, sql : String, params_json : String) -> String {
 }
 
 ///|
-/// 非 js：返回空串。
-#cfg(not(target="js"))
+/// native：单行查询，返回 JSON 对象文本（无行返回空串，与 js 轨一致）。
+#cfg(target="native")
+fn sqlite_get(id : Int64, sql : String, params_json : String) -> String {
+  match ts_db_get(id) {
+    Err(msg) => {
+      ts_last_error.val = msg
+      ""
+    }
+    Ok(db) =>
+      match db.prepare(sql) {
+        None => {
+          ts_last_error.val = "prepare 失败: " + @utf8.decode_lossy(db.errmsg())
+          ""
+        }
+        Some(s) =>
+          if !s.bind_all(ts_params(params_json)) {
+            s.finalize()
+            ts_last_error.val =
+              "参数绑定失败: " + @utf8.decode_lossy(db.errmsg())
+            ""
+          } else {
+            if s.step() {
+              let row = ts_row_of(s)
+              s.finalize()
+              ts_last_error.val = ""
+              Json::stringify(row)
+            } else {
+              // 无行正常结束 = SQLITE_DONE
+              if db.errcode() != @sqlite.SQLITE_DONE {
+                s.finalize()
+                ts_last_error.val =
+                  "查询执行失败: " + @utf8.decode_lossy(db.errmsg())
+                ""
+              } else {
+                s.finalize()
+                ts_last_error.val = ""
+                ""
+              }
+            }
+          }
+      }
+  }
+}
+
+///|
+/// wasm / wasm-gc：返回空串。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn sqlite_get(id : Int64, sql : String, params_json : String) -> String {
   ""
 }
@@ -1346,8 +1619,23 @@ fn sqlite_close(id : Int64) -> Unit {
 }
 
 ///|
-/// 非 js：空操作。
-#cfg(not(target="js"))
+/// native：关库并从登记表移除（幂等）。
+#cfg(target="native")
+fn sqlite_close(id : Int64) -> Unit {
+  match ts_db_registry.val.get(id) {
+    Some(db) => {
+      db.close()
+      let m = ts_db_registry.val.copy()
+      m.remove(id)
+      ts_db_registry.val = m
+    }
+    None => ()
+  }
+}
+
+///|
+/// wasm / wasm-gc：空操作。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn sqlite_close(id : Int64) -> Unit {
   ()
 }
@@ -1360,8 +1648,15 @@ fn sqlite_last_error() -> String {
 }
 
 ///|
-/// 非 js：固定错误文案（保证同签名可诊断）。
-#cfg(not(target="js"))
+/// native：最近一次失败原因（成功为空串）。
+#cfg(target="native")
 fn sqlite_last_error() -> String {
-  "rhop_task: node:sqlite 仅 js 目标可用（wasm/native 无数据库能力）"
+  ts_last_error.val
+}
+
+///|
+/// wasm / wasm-gc：固定错误文案（保证同签名可诊断）。
+#cfg(any(target="wasm", target="wasm-gc"))
+fn sqlite_last_error() -> String {
+  "rhop_task: 当前目标无数据库能力（wasm/wasm-gc）"
 }

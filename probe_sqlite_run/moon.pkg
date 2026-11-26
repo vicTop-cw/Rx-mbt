@@ -1,0 +1,21 @@
+// sqlite 包 native 绑定的最小探针（P2 参考实现「入口包显式构建」的验证入口）。
+// 用法：moon run --target native probe_sqlite_run
+// 预期输出末行：PROBE OK
+import {
+  "vicTop-cw/RX-MBT/sqlite" @sql,
+  "moonbitlang/core/encoding/utf8" @utf8,
+}
+
+pkgtype(kind: "executable")
+
+options(
+  // @sqlite 的 Database 仅 native 目标提供（sqlite 包 targets 门控），探针同门控；
+  // 其余目标用占位 main 满足 pkgtype(executable)
+  targets: {
+    "main.mbt": [ "native" ],
+    "probe_main_stub.mbt": [ "js", "wasm", "wasm-gc" ],
+  },
+  // MoonBit 不跨包传播 link flags：引用 @sqlite 的每个最终可执行包（含本探针）
+  // 都要自带 vendor 导入库（PLAN-2026-11-23 P2 参考实现第 5 条同款坑）。
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
+)

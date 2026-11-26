@@ -252,30 +252,32 @@ test "relay · 收尾：无遗留中转子进程（js 挂死兜底 + 回归断�
 // ---------------------------------------------------------------------------
 
 ///|
-/// 统计 os.tmpdir() 下 `rhop-relay-*` 目录数量（-1 = 探测失败）。
-extern "js" fn ffi_r_tmp_relay_dirs() -> Int32 =
-  #| () => { try { const fs = process.getBuiltinModule("node:fs"); const os = process.getBuiltinModule("node:os"); const path = process.getBuiltinModule("node:path"); const base = os.tmpdir(); let n = 0; for (const name of fs.readdirSync(base)) { if (String(name).startsWith("rhop-relay-")) { try { if (fs.statSync(path.join(base, String(name))).isDirectory()) { n++; } } catch (_e) {} } } return n; } catch (_e) { return -1; } }
+/// 取路径的父目录（端口文件 → 临时目录）。
+extern "js" fn ffi_r_parent_dir(p : String) -> String =
+  #| (p) => { try { const pathMod = process.getBuiltinModule("node:path"); return pathMod.dirname(String(p)); } catch (_e) { return ""; } }
+
+///|
+/// 路径是否存在。
+extern "js" fn ffi_r_path_exists(p : String) -> Bool =
+  #| (p) => { try { return process.getBuiltinModule("node:fs").existsSync(String(p)); } catch (_e) { return false; } }
 
 ///|
 test "relay · stop() 连临时目录一起清掉（C2 BUG-1 回归）" {
-  let before = ffi_r_tmp_relay_dirs()
   let server = @rp.RelayServer::new("127.0.0.1", 0, None, 15000)
   match server.start() {
     Err(e) => fail("中转服务启动失败: \{e}")
     Ok(_) => ()
   }
-  let during = ffi_r_tmp_relay_dirs()
-  // start 期间应恰好多一个目录（放端口文件用）
-  if before >= 0 {
-    assert_eq(during, before + 1)
-  }
+  // 并行的测试包（rhop_interact 等）会同时创建/删除别的 `rhop-relay-*` 目录，
+  // 全局计数会 flaky（2026-11-26 门禁实锤：before=1 来自并行包的目录残留）；
+  // 这里改对本服务自己的临时目录做存在性断言（确定性、无竞态）。
+  let dir = ffi_r_parent_dir(server.port_file_path())
+  assert_true(dir != "")
+  assert_true(ffi_r_path_exists(dir))
   server.stop()
-  let after = ffi_r_tmp_relay_dirs()
-  if before >= 0 {
-    // 旧实现只删端口文件、目录残留，这里必须回到基线
-    assert_eq(after, before)
-  }
   assert_false(server.alive())
+  // 旧实现只删端口文件、空目录残留；这里临时目录必须连根清掉
+  assert_false(ffi_r_path_exists(dir))
 }
 
 ///|

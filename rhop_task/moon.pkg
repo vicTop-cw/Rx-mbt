@@ -7,4 +7,10 @@ import {
   "moonbitlang/core/debug",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/bytes",
+  "vicTop-cw/RX-MBT/sqlite" @sqlite,
 }
+
+options(
+  // native 轨 sqlite_* 低层函数走 @sqlite C FFI：本包自身 native 测试可执行文件也要带 vendor 导入库
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
+)

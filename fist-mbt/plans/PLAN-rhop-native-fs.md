@@ -1,6 +1,15 @@
 # PLAN-rhop-native-fs —— rhop/monitor 的 native 文件系统能力补齐
 
-> 日期：2026-11-14 ｜ 状态：**M1 完成（C stub + fs 原语 + monitor），M2 完成（rhop_native 落地），M3 完成**
+> 日期：2026-11-14 ｜ 状态：**✅ 已关闭（2026-11-26 T0r162 清点判定：已实际实现，M1/M2/M3 全部有证据，四步门禁全绿）**
+>
+> 关闭证据（2026-11-26 实测）：
+> - M1 = `monitor/{fs_native_stubs.c, fs_native.mbt, watcher_native.mbt, fs_native_wbtest.mbt}`——五 fs 原语
+>   native C FFI + js 双实现，native wbtest 真跑全绿（含门禁 native 675/675）。
+> - M2 = `rhop/{rhop_native.mbt, rhop_native_wbtest.mbt}`——send/receive 全链路真实现，js/native 双目标
+>   测试电池一致全绿（含门禁）。
+> - M3 = 本轮 DOC/README 同步（2026-11-26，清除「native 不可用 / 仅 js」过期口径）+ 0.4.7 CHANGELOG
+>   记录 `watch_folder` 双进程物料 9/9 与 `watch_file` modify×2+delete 全命中（物料在 `tests/harness/`）。
+> - 门禁实测：check 0 errors / wasm 638 / js 893 / native 675 全绿（2026-11-26，moon 0.1.20261104）。
 > 上游依赖关系：本计划是 FIST-Mbt 4pools 跨机池（M2）的**硬前置**——跨机池走共享目录交换，
 > native 消费端没有文件系统能力就建了也空转（R96 定案原文的「阻塞点」）。
 > 计划写作时实测锚点：`rhop/rhop_native.mbt` 47 行 stub、`monitor/watcher_native.mbt`

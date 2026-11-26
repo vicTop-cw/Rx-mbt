@@ -58,6 +58,16 @@ pub fn RelayServer::port(self : RelayServer) -> Int32 {
 }
 
 ///|
+/// 端口文件路径（诊断用；start 后非空，stop 后复位为空串）。
+///
+/// 临时目录即该文件的父目录。C2 BUG-1 回归测试用它做「stop 后本临时目录必须
+/// 消失」的确定性断言（全局目录计数会与其他测试包并发起停别的 `rhop-relay-*`
+/// 目录而竞态，见 test-suit/rhop_js/relay_test.mbt 的说明）。
+pub fn RelayServer::port_file_path(self : RelayServer) -> String {
+  self.port_file
+}
+
+///|
 /// 是否处于「已启动且未停止」状态。
 ///
 /// 与 vools 同义：Python 的 `RelayServer.alive()` 就是 `self._httpd is not None`

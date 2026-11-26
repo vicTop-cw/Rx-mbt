@@ -1,10 +1,10 @@
 # RX-MBT API 文档
 
 > 本文档由 `rx/pkg.generated.mbti`（`moon info` 生成）与源码注释整理，列出全部公开 API 的签名与语义说明。
-> 库版本：`vicTop-cw/RX-MBT@0.4.0`　工具链：`moon 0.1.20261104`　编译目标：`wasm`（rhop 相关 API 另见各条目标标注）
+> 库版本：`vicTop-cw/RX-MBT@0.4.8`　工具链：`moon 0.1.20261104`　编译目标：`wasm`（rhop 相关 API 另见各条目标标注）
 >
-> C4 终态实测（2026-11-15）：`moon check` 三目标 0 error；项目级 **native 645 / js 888** 全绿（Windows 与 WSL 一致）；
-> 互操作 `verify_interop.py --strict --require-negative` **47/47 PASS**；生成物 determinism PASS（产物已 untrack）。
+> 2026-11-26 四步门禁实测：`moon check` 0 errors（含 `--target wasm-gc` 0 errors）；项目级 **wasm 638 / js 893 / native 675** 全绿；
+> C4 终态（2026-11-15）：互操作 `verify_interop.py --strict --require-negative` **47/47 PASS**；生成物 determinism PASS（产物已 untrack）。
 
 ## 目录
 
@@ -1007,7 +1007,10 @@ pub fn jump_should_exclude(String, Array[String]) -> Bool
 `jump_scan_local` / `jump_collect_files` / `jump_compute_sync_plan` / `jump_should_exclude` 是这些动作的公开辅助函数，便于调用方自组成动作。
 未知动作返回结构化错误 JSON（含可用动作清单）。
 
-### mirror.mbt —— 镜像库（仅 js，`node:sqlite`）
+### mirror.mbt —— 镜像库（js + native）
+
+> 目标可用性：js 走 `node:sqlite`；native 走仓内 `sqlite/` 包（SQLite 3.54.1 vendor，v0.4.8 P2 真实现，
+> 公共签名与 js 轨同形）；wasm / wasm-gc 返回可诊断 `Err`（同签名）。
 
 ```moonbit
 pub struct StaleVersionError { task_id : String; local_version : Int32; incoming_version : Int32 }
@@ -1050,7 +1053,7 @@ schema 列级契约（**C3 核对**，三表 28 列 = vools 26 + 2）：
 - 列数由 `test-suit/rhop_business/c3_regression_test.mbt` 的 `c3-2`（pragma 实测 13/7/8）锁死；
   与 vools 共用同一库文件**不兼容**（只保证同库同语义），详见矩阵 §5.1.1 / §7 #27。
 
-### requester.mbt / executor.mbt / daemon.mbt —— 业务 API（仅 js）
+### requester.mbt / executor.mbt / daemon.mbt —— 业务 API（js；镜像库部分 native 可用，v0.4.8+）
 
 ```moonbit
 pub struct Requester { … }
@@ -1185,7 +1188,7 @@ pub fn rhop_default_data_dir() -> String;                      pub fn rhop_remov
 pub fn rhop_temp_workspace(String) -> Result[String, String]
 ```
 
-**AES-256-GCM 信封密码学（仅 js，`rhop/rhop_js.mbt`）**：`RhopCipher` 抽象的另一个内置实现（与 Fernet 的 `RhopCrypto` 并列，二者都只用于 `.rhop` 信封的 `ct` 段）：
+**AES-256-GCM 信封密码学（js：`rhop/rhop_js.mbt`；native：`rhop/cipher_gcm.mbt`，v0.4.5+）**：`RhopCipher` 抽象的内置实现（与 Fernet 的 `RhopCrypto` 并列，二者都只用于 `.rhop` 信封的 `ct` 段）；js/native 双轨逐字节互操作对拍：
 
 ```moonbit
 pub struct Aes256GcmCipher { password : String }
@@ -1235,7 +1238,7 @@ pub fn RhopEnvelope::decode(String) -> Result[Self, String]
 ### P2：`rhop_task`（任务队列）
 
 > vools `task/` 子包（230 个公开符号）的 MoonBit 移植，分两批：**P2a**（数据/配置/密文，三目标纯逻辑）
-> 与 **P2b**（存储/队列/心跳/执行/同步，js 依赖 `node:sqlite`）。
+> 与 **P2b**（存储/队列/心跳/执行/同步；js 走 `node:sqlite`，native 走仓内 `sqlite/` 包，v0.4.8+）。
 > 测试：`test-suit/rhop_task` **wasm/native 46 例、js 99 例**（含与真 vools Heartbeat 的双向互操作用例）。
 
 **P2a（已落地）**
@@ -1326,7 +1329,7 @@ pub fn command_hint(String, String?, String?) -> String     // 给用户的解�
 pub fn plaintext_message(String, String?, String?) -> String // 明文告警文案
 ```
 
-**P2b（已落地，js 依赖 sqlite）**
+**P2b（已落地；js 走 node:sqlite，native 走仓内 sqlite 包，v0.4.8+）**
 
 ```moonbit
 // task_store.mbt —— SQLite 存储（表名白名单 + 句柄注册表）

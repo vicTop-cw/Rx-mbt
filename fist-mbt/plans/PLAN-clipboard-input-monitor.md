@@ -344,3 +344,29 @@ pub fn get_confidence(event : InputEvent) -> Float  // 0.0 ~ 1.0
 **文档版本**：v1.0-draft  
 **状态**：待确认  
 **下一步**：等待用户确认后进入 P0 实施
+
+---
+
+## 9. 清点定案问题清单（T0r162，2026-11-26，待 human_steward 定案）
+
+> 本节为 2026-11-26 T0r162 清点记录；draft 状态不改。
+
+**新增事实（代码实测）**：
+
+- `rhop/clipboard.mbt`（889 行）已有 vools-parity 剪贴板能力：本机剪贴板真实读写
+  （Windows PowerShell / Linux wl-paste|xclip / macOS pbpaste 探测）+ `ClipboardFileSync`
+  共享盘 push/pull 交换协议（js 后端，25 用例）。但那是「读写 + 文件交换」，
+  **不是「剪贴板内容变化监控」**——无 `AddClipboardFormatListener` / 轮询变化检测
+  事件流，与本计划 P1 模块（变化监控）不重叠。
+
+**定案问题**（需 human_steward 拍板）：
+
+1. **P1 范围**：剪贴板监控是「在既有 `rhop/clipboard.mbt` 读写后端之上做变化监控增量」
+   （复用其后端探测），还是新 `monitor/clipboard_native.mbt`（§3.1.3 路线，
+   Windows `AddClipboardFormatListener`）？
+2. **P2 合规边界**：鼠标/键盘监控（Windows LL 钩子）涉及用户输入捕获，有隐私/合规
+   边界；是否做？若做，默认关闭 + 显式开启是否足够？
+3. **P3 可行性**：「用户 vs 程序区分」无跨平台可靠手段（LL 钩子无来源标记，Windows
+   只能以前台窗口/输入规律近似），是降级为 best-effort 置信度（§6.2-4「准确率 > 80%」
+   可能无法满足）还是搁置？
+4. **总体**：本 draft 是否拍板进入执行（先做哪些里程碑），还是继续搁置？

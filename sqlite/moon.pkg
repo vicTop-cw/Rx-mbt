@@ -1,0 +1,30 @@
+// rx-mbt 内置 SQLite 绑定包。
+// 供 rhop（MirrorDB）与 rhop_task（SqliteTaskStore）native 轨共用。
+//
+// 目标分流（见 targets 门控）：
+//   - native：真 C FFI（sqlite_native.mbt + stub.c，SQLite 3.54.1）。
+//     Windows 链接 vendor 导入库（sqlite3.lib）；运行时由门禁脚本统一把
+//     sqlite/vendor 前置进 PATH 以定位 sqlite3.dll（mcp-watcher 同口径）。
+//     WSL/Linux：导入库路线在 Linux 链接器下不可链接——已知边界
+//     （后续：stub 改 dlopen 或等 moon per-OS link flags；见 T0r162 清点报告）。
+//   - js / wasm / wasm-gc：无真实实现（见 sqlite_stub.mbt）。本包在这些目标
+//     仅作为「可构建的空壳」存在，满足跨目标包的 import 解析（包级 import
+//     要求被依赖包可在该目标构建，否则整仓构建计划直接失败）。
+//     若未来非 native 目标需要引用 @sqlite 符号，在 stub 中按仓内惯例
+//     补「可诊断降级」实现（同签名、显式失败、不假装可用）。
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+}
+
+options(
+  "native-stub": [ "stub.c" ],
+  targets: {
+    "sqlite_native.mbt": [ "native" ],
+    "sqlite_stub.mbt": [ "js", "wasm", "wasm-gc" ],
+    "sqlite_native_test.mbt": [ "native" ],
+  },
+  link: {
+    "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" },
+  },
+)

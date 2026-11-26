@@ -22,8 +22,10 @@
 //
 // 目标可用性：
 //   - js：node:sqlite（`process.getBuiltinModule("node:sqlite")` 的 DatabaseSync）真实建库；
-//   - wasm / native：无内建 SQLite，`MirrorDB::open` 返回**可诊断 Err**
-//     （不静默成功、不假装有库），因此三目标均可 `moon check` 通过。
+//   - native：@sqlite C FFI 绑定（本仓库 sqlite 包，vendor sqlite3 3.54.1）真实建库
+//     （PLAN-2026-11-23 P2），公共签名与 js 轨同构；
+//   - wasm / wasm-gc：无内建 SQLite，`MirrorDB::open` 返回**可诊断 Err**
+//     （不静默成功、不假装有库），因此各目标均可 `moon check` 通过。
 //
 // 本文件同时是 Batch D 的**低层基础设施**层：sqlite 句柄表、文件系统（fs）、
 // 时间戳（UTC ISO）三组 FFI 集中在此，供 requester/executor/daemon/sync_folder 复用，
@@ -90,7 +92,11 @@ fn rhop_default_data_dir_impl() -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 低层基础设施 · sqlite 句柄表（js）
+// 低层基础设施 · sqlite 句柄表（js / native）
+//
+// js：node:sqlite（globalThis.__rhop_db）；native：@sqlite C FFI 绑定（sqlite 包，
+// PLAN-2026-11-23 P2）。两轨共用同一组公共签名（rhop_db_open / rhop_db_close /
+// rhop_db_run / rhop_db_run_changes / rhop_db_exec / rhop_db_all），MoonBit 侧只持 Int32 句柄 id。
 // ---------------------------------------------------------------------------
 
 ///|
@@ -99,6 +105,49 @@ fn rhop_default_data_dir_impl() -> String {
 /// 父目录不存在时先递归创建（vools 由调用方 `_ensure_dirs` 保证，这里兜底）。
 pub fn rhop_db_open(path : String) -> Result[Int32, String] {
   rhop_db_open_impl(path)
+}
+
+// ---------------------------------------------------------------------------
+// native 轨：@sqlite 句柄登记表（PLAN-2026-11-23 P2）
+// ---------------------------------------------------------------------------
+
+///|
+/// native：句柄登记表（id → Database）。
+#cfg(target="native")
+let native_db_registry : @ref.Ref[Map[Int32, @sqlite.Database]] =
+  @ref.Ref(Map([], capacity=0))
+
+///|
+/// native：句柄 id 序号（从 1 开始）。
+#cfg(target="native")
+let native_db_seq : @ref.Ref[Int32] = @ref.Ref(1)
+
+///|
+/// native：从登记表取句柄；不存在返回可诊断 Err。
+#cfg(target="native")
+fn native_db_get(id : Int32) -> Result[@sqlite.Database, String] {
+  match native_db_registry.val.get(id) {
+    Some(db) => Ok(db)
+    None =>
+      Err(
+        "MirrorDB: unknown native database handle id=\{id}（未打开或已关闭）",
+      )
+  }
+}
+
+///|
+/// native：Json 参数数组 → SqlValue 数组（非数组按空参数处理，与 js 轨一致）。
+#cfg(target="native")
+fn native_db_params(params : Json) -> Array[@sqlite.SqlValue] {
+  let out : Array[@sqlite.SqlValue] = []
+  match params {
+    Array(items) =>
+      for item in items {
+        out.push(@sqlite.SqlValue::from_json(item))
+      }
+    _ => ()
+  }
+  out
 }
 
 ///|
@@ -115,12 +164,34 @@ fn rhop_db_open_impl(path : String) -> Result[Int32, String] {
 }
 
 ///|
-/// 非 js：无内建 SQLite，显式报不可用（不伪造文件）。
-#cfg(not(target="js"))
+/// native：@sqlite 开库并登记句柄（PLAN-2026-11-23 P2）。
+/// 无 mkdir 原语：父目录不存在时返回 sqlite 的可诊断报错（js 轨有递归建目录兜底，
+/// native 轨不假装，由调用方保证父目录存在或改用 :memory:）。
+#cfg(target="native")
+fn rhop_db_open_impl(path : String) -> Result[Int32, String] {
+  match @sqlite.Database::open(path) {
+    None =>
+      Err(
+        "MirrorDB: 打开 native 数据库失败 \{path}（父目录不存在或无权限）",
+      )
+    Some(db) => {
+      let id = native_db_seq.val
+      native_db_seq.val = id + 1
+      let m = native_db_registry.val.copy()
+      m[id] = db
+      native_db_registry.val = m
+      Ok(id)
+    }
+  }
+}
+
+///|
+/// wasm / wasm-gc：无内建 SQLite，显式报不可用（不伪造文件）。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn rhop_db_open_impl(path : String) -> Result[Int32, String] {
   let _ = path
   Err(
-    "MirrorDB 仅 js 目标可用：wasm/native 无内建 SQLite（node:sqlite）",
+    "MirrorDB 在当前目标不可用：wasm/wasm-gc 无内建 SQLite",
   )
 }
 
@@ -138,8 +209,23 @@ fn rhop_db_close_impl(id : Int32) -> Unit {
 }
 
 ///|
-/// 非 js：空操作。
-#cfg(not(target="js"))
+/// native：关库并从登记表移除（幂等；未知句柄静默忽略）。
+#cfg(target="native")
+fn rhop_db_close_impl(id : Int32) -> Unit {
+  match native_db_registry.val.get(id) {
+    Some(db) => {
+      db.close()
+      let m = native_db_registry.val.copy()
+      m.remove(id)
+      native_db_registry.val = m
+    }
+    None => ()
+  }
+}
+
+///|
+/// wasm / wasm-gc：空操作。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn rhop_db_close_impl(id : Int32) -> Unit {
   let _ = id
   ()
@@ -204,17 +290,49 @@ fn rhop_db_run_changes_impl(
 }
 
 ///|
-/// 非 js：不可用。
-#cfg(not(target="js"))
+/// native：prepare → bind_all → step；以 errcode 判成功，返回 (changes, lastInsertRowid)。
+#cfg(target="native")
+fn rhop_db_run_changes_impl(
+  id : Int32,
+  sql : String,
+  params : Json,
+) -> Result[(Int32, Int64), String] {
+  match native_db_get(id) {
+    Err(msg) => Err(msg)
+    Ok(db) =>
+      match db.prepare(sql) {
+        None =>
+          Err("MirrorDB: prepare 失败: " + @utf8.decode_lossy(db.errmsg()))
+        Some(s) =>
+          if !s.bind_all(native_db_params(params)) {
+            s.finalize()
+            Err("MirrorDB: 参数绑定失败: " + @utf8.decode_lossy(db.errmsg()))
+          } else {
+            // 写语句成功 = SQLITE_DONE（execute 已含 DONE 判据），失败时 errcode 留原始错误码
+            if !s.execute() {
+              s.finalize()
+              Err("MirrorDB: SQL 执行失败: " + @utf8.decode_lossy(db.errmsg()))
+            } else {
+              let changes = db.changes()
+              let last_id = db.last_insert_rowid()
+              s.finalize()
+              Ok((changes, last_id))
+            }
+          }
+      }
+  }
+}
+
+///|
+/// wasm / wasm-gc：不可用。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn rhop_db_run_changes_impl(
   id : Int32,
   sql : String,
   params : Json,
 ) -> Result[(Int32, Int64), String] {
   let _ = (id, sql, params)
-  Err(
-    "MirrorDB 仅 js 目标可用：wasm/native 无内建 SQLite（node:sqlite）",
-  )
+  Err("MirrorDB 在当前目标不可用：wasm/wasm-gc 无内建 SQLite")
 }
 
 ///|
@@ -229,13 +347,26 @@ fn rhop_db_exec_impl(id : Int32, sql : String) -> Result[Unit, String] {
 }
 
 ///|
-/// 非 js：不可用。
-#cfg(not(target="js"))
+/// native：db.exec(sql)（事务控制语句 / 多语句 DDL 专用）。
+#cfg(target="native")
+fn rhop_db_exec_impl(id : Int32, sql : String) -> Result[Unit, String] {
+  match native_db_get(id) {
+    Err(msg) => Err(msg)
+    Ok(db) =>
+      if db.exec(sql) {
+        Ok(())
+      } else {
+        Err("MirrorDB: exec 失败: " + @utf8.decode_lossy(db.errmsg()))
+      }
+  }
+}
+
+///|
+/// wasm / wasm-gc：不可用。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn rhop_db_exec_impl(id : Int32, sql : String) -> Result[Unit, String] {
   let _ = (id, sql)
-  Err(
-    "MirrorDB 仅 js 目标可用：wasm/native 无内建 SQLite（node:sqlite）",
-  )
+  Err("MirrorDB 在当前目标不可用：wasm/wasm-gc 无内建 SQLite")
 }
 
 ///|
@@ -271,17 +402,61 @@ fn rhop_db_all_impl(
 }
 
 ///|
-/// 非 js：不可用。
-#cfg(not(target="js"))
+/// native：prepare → bind → step 循环，按列名建行对象（与 js 轨 node:sqlite 的
+/// `.all()` 行形同构：列名为键的对象数组）。
+#cfg(target="native")
+fn rhop_db_all_impl(
+  id : Int32,
+  sql : String,
+  params : Json,
+) -> Result[Array[Json], String] {
+  match native_db_get(id) {
+    Err(msg) => Err(msg)
+    Ok(db) =>
+      match db.prepare(sql) {
+        None =>
+          Err("MirrorDB: prepare 失败: " + @utf8.decode_lossy(db.errmsg()))
+        Some(s) =>
+          if !s.bind_all(native_db_params(params)) {
+            s.finalize()
+            Err("MirrorDB: 参数绑定失败: " + @utf8.decode_lossy(db.errmsg()))
+          } else {
+            let col_count = s.column_count()
+            let names : Array[String] = []
+            for i in 0..<col_count {
+              names.push(s.column_name(i))
+            }
+            let out : Array[Json] = []
+            while s.step() {
+              let m : Map[String, Json] = Map([], capacity=col_count)
+              for i in 0..<col_count {
+                m[names[i]] = s.column(i).to_json()
+              }
+              out.push(Json::object(m))
+            }
+            // step 循环正常结束 = SQLITE_DONE（step 成功码是 DONE 而非 OK）
+            if db.errcode() != @sqlite.SQLITE_DONE {
+              s.finalize()
+              Err("MirrorDB: 查询执行失败: " + @utf8.decode_lossy(db.errmsg()))
+            } else {
+              s.finalize()
+              Ok(out)
+            }
+          }
+      }
+  }
+}
+
+///|
+/// wasm / wasm-gc：不可用。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn rhop_db_all_impl(
   id : Int32,
   sql : String,
   params : Json,
 ) -> Result[Array[Json], String] {
   let _ = (id, sql, params)
-  Err(
-    "MirrorDB 仅 js 目标可用：wasm/native 无内建 SQLite（node:sqlite）",
-  )
+  Err("MirrorDB 在当前目标不可用：wasm/wasm-gc 无内建 SQLite")
 }
 
 // ---------------------------------------------------------------------------
@@ -1765,10 +1940,10 @@ extern "js" fn rhop_ffi_db_error() -> String =
   #| () => { const G = globalThis; return (G.__rhop_db_err === undefined) ? "" : String(G.__rhop_db_err); }
 
 ///|
-/// 非 js：无句柄（sqlite FFI 只编进 js 目标）。
-#cfg(not(target="js"))
+/// wasm / wasm-gc：无句柄（占位签名；native 轨直接走 Result 返回，不经过该槽）。
+#cfg(any(target="wasm", target="wasm-gc"))
 fn rhop_ffi_db_error() -> String {
-  "MirrorDB 仅 js 目标可用（node:sqlite）"
+  "MirrorDB 在当前目标不可用（wasm/wasm-gc 无内建 SQLite）"
 }
 
 // ---------------------------------------------------------------------------

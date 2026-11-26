@@ -14,4 +14,6 @@ options(
     "main_native.mbt": [ "native" ],
     "main_wasm.mbt": [ "wasm", "wasm-gc" ],
   },
+  // main_native.mbt 链接 rhop（native 轨走 @sqlite C FFI）：入口包自带 vendor 导入库
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

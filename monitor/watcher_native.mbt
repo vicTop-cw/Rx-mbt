@@ -23,6 +23,10 @@ pub fn set_poll_interval_ms(ms : Int64) -> Unit {
 }
 
 ///|
+/// 已建立内核监听的目录路径（空串表示未启动）——支撑 start_watch_folder 幂等。
+let started_path : Ref[String] = Ref::Ref("")
+
+///|
 /// native 真实毫秒睡眠（C FFI，CPU 让出）
 #cfg(target="native")
 extern "c" fn moonbit_sleep_ms(ms : Int32) = "moonbit_sleep_ms"
@@ -50,6 +54,23 @@ extern "c" fn moonbit_watch_stop() = "moonbit_watch_stop"
 // ---------------------------------------------------------------------------
 
 ///|
+/// 显式建立目录内核监听（幂等）。
+///
+/// 用途：让调用方能在写「就绪」信号之前确保监听已生效。watch_folder_native 的
+/// 订阅闭包是同步阻塞的，moonbit_watch_start 在闭包内部才执行；若编排方在该次
+/// subscribe 之前就写就绪哨兵，首个 create/modify 会落在监听建立前被内核永久丢弃。
+///
+/// 幂等：已对同一路径启动过时重复调用直接返回（避免 stop/start 竞态）。
+pub fn start_watch_folder(path : String, recursive~ : Bool = true) -> Unit {
+  if started_path.val == path {
+    return
+  }
+  let path_bytes = @utf8.encode(path)
+  moonbit_watch_start(path_bytes, if recursive { 1 } else { 0 })
+  started_path.val = path
+}
+
+///|
 /// 原生文件监控：监听目录，产出热 Observable（事件驱动）。
 /// 参数：
 ///   path - 监控目录路径（绝对路径）
@@ -63,8 +84,12 @@ pub fn watch_folder_native(
   @rx.Observable::new(fn(
     observer : @rx.Observer[WatchEvent, WatchError],
   ) -> @rx.Subscription {
-    let path_bytes = @utf8.encode(path)
-    moonbit_watch_start(path_bytes, if recursive { 1 } else { 0 })
+    // 幂等启动：编排方可先 start_watch_folder 建监听再订阅，此处不重复启动。
+    if started_path.val != path {
+      let path_bytes = @utf8.encode(path)
+      moonbit_watch_start(path_bytes, if recursive { 1 } else { 0 })
+      started_path.val = path
+    }
 
     let stopped = Ref::Ref(false)
     let poll_buf = Bytes::make(8192, 0)

@@ -1,0 +1,16 @@
+// P2（PLAN-2026-11-23）native 轨 SQLite 回归：mirror / task_store 主路径。
+// 覆盖：建库 / 建表 / upsert / 查询 / 事务 / 关闭（:memory: 与真实文件两轨）。
+import {
+  "vicTop-cw/RX-MBT/rhop" @rp,
+  "vicTop-cw/RX-MBT/rhop_task" @rt,
+  "vicTop-cw/RX-MBT/monitor" @mon,
+  "moonbitlang/core/json",
+}
+
+options(
+  targets: {
+    "sqlite_native_test.mbt": [ "native" ],
+  },
+  // 本包 native 测试二进制链接 rhop/rhop_task（native 轨走 @sqlite C FFI）
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
+)

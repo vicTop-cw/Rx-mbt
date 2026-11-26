@@ -65,12 +65,12 @@ moon test       # 运行全部测试
 
 | 项目 | 值 |
 |---|---|
-| MoonBit 工具链 | `moon 0.1.20261016 (1af328f 2026-10-16)`（`moon version` 输出） |
+| MoonBit 工具链 | `moon 0.1.20261104 (940aa18 2026-11-04)`（`moon version` 输出） |
 | 操作系统 | Windows 11（PowerShell 7 / Windows PowerShell 5.1 均可运行脚本） |
 | 编译目标 | `wasm`（`preferred_target = "wasm"`，见 `moon.mod`） |
 | 测试后端 | `moon test` 默认 wasm 后端；监控 / rhop 相关测试在 `js` 与 `native` 目标 |
-| 库版本 | `vicTop-cw/RX-MBT@0.4.0`（`moon.mod` 的 `version` 字段） |
-| 测试数量 | 全模块 **native 645 / js 888**（2026-11-15 复核，Windows 与 WSL 逐字一致）；rx 核心套件见 `TEST_REPORT.md`，rhop 明细见下方 rhop 章节与矩阵 |
+| 库版本 | `vicTop-cw/RX-MBT@0.4.8`（`moon.mod` 的 `version` 字段） |
+| 测试数量 | 全模块 **native 675 / js 893 / wasm 638**（2026-11-26 四步门禁实测，`TEST_REPORT.md` 权威）；rhop 明细见下方 rhop 章节与矩阵 |
 | 基准测试 | `test-suit/bench`（`#skip` 默认跳过，`moon test -g "bench"` 运行） |
 
 > 工具链版本以 `moon version` 输出为准。要求 `moon >= 0.1.20260724`（本项目使用了较新的 `moon.mod` / `moon.pkg` 语法与 Feature flags：`rr_moon_mod, rr_moon_pkg`）。
@@ -265,7 +265,9 @@ subject.on_completed()
 |---|:--:|:--:|:--:|---|
 | 协议 / 摘要 / JSON / 签名 / 完整性 / 配置 / 会话 / 动作 / 剪辑板状态机 | ✅ | ✅ | ✅ | 纯逻辑，无平台依赖 |
 | 信封加解密（Fernet）、`RHOP-ENC:` 秘密串 | — | ✅ | — | 走 `node:crypto`；非 js 返回可诊断 `Err`（`BAD_TOKEN`/`""`） |
-| 本地介质 / 端点 / 目录同步 / 镜像 SQLite / 业务 API / 剪贴板真实读写 | — | ✅ | — | 走 `node:fs` / `node:sqlite` / 子进程；非 js 返回可诊断 `Err` 或 `available()=false` |
+| AES-256-GCM 信封密码学（`RhopCipherAesGcmNative`） | — | ✅ | ✅ | js 走 `rhop_js.mbt` `Aes256GcmCipher`；native 走 `cipher_gcm.mbt` 纯 MoonBit 实现，双轨逐字节互操作对拍（v0.4.5） |
+| 本地介质 / 端点 / 目录同步 / 业务 API / 剪贴板真实读写 | — | ✅ | — | 走 `node:fs` / 子进程；非 js 返回可诊断 `Err` 或 `available()=false` |
+| 镜像 SQLite（`MirrorDB` / `SqliteTaskStore`） | — | ✅ | ✅ | js 走 `node:sqlite`；native 走仓内 `sqlite/` 包（SQLite 3.54.1 vendor，v0.4.8）；wasm 返回可诊断 `Err` |
 | 文件监控 `RhopWatcher` | — | ✅ | ✅ | wasm 无 monitor 后端，`start()` 返回可诊断 `Err`；可用 `process_file()` 手动处理 |
 | `ClipboardFileSync::run_forever` 周期轮询 | 首轮 | ✅ | 首轮 | 非 js 无定时器，订阅后只推首轮 |
 
@@ -320,7 +322,7 @@ let result = req.get_result(task_id)
 | 3 | **错误表达**：vools 抛异常，本项目一律 `Result[_, String]` | 错误文本保留可诊断短语（`checksum mismatch` / `缺少必填字段` / `解析失败`） |
 | 4 | **`clipboard.get_clipboard_backend` 形态**：vools 返回 `(read_fn, write_fn, name)` 三元组 | 本项目返回 `&ClipboardBackend?` + `get_clipboard_backend_name()` |
 | 5 | **`run_forever` 形态**：vools 阻塞线程 + `stop_event` | 本项目 `@rx.Observable`（订阅即首轮、`dispose()` 停止），阻塞等价物 `sync_rounds(n)` |
-| 6 | **平台强依赖项**：Fernet、文件系统、SQLite、子进程、剪贴板真实读写 | 仅 js 目标有真实实现；wasm/native API 齐备但显式返回「不可用」 |
+| 6 | **平台强依赖项**：Fernet、文件系统、子进程、剪贴板真实读写 | 仅 js 目标有真实实现；wasm/native API 齐备但显式返回「不可用」（SQLite 例外：js + native 均有真实现，见上方可用性矩阵） |
 | 7 | **不做项**：`secret.py` CLI、SFTP 远端文件操作（`put/get/listdir/...`）、`daemon.main` CLI | 属 P1/P2 或 CLI 范畴，已在矩阵中标 ⛔ 并说明原因 |
 | 8 | **回执按方向分流（D1）**：`send_package` 回执含 `role`、`recv_package` 回执含 `payload` | 矩阵 §4.1 与本表同口径；避免同名字段在收发两个方向语义漂移 |
 | 9 | **文件名白名单 + 删除契约（D6/D7，纯增量）**：`safe_filename` 拒绝路径穿越/纯点号/Windows 设备名；`Session::remove_package` 提供一次性 `res_` 清理 | vools 无这两项；本项目为安全与闭环清理而加 |
@@ -351,7 +353,8 @@ bash scripts/test_all.sh           # 跨平台总入口（自动修 PATH，抓�
 | `3` | 一步都没执行（`--skip` 全跳过；**不能当 PASS**） |
 | `4` | 构建锁等待超时（`with_moon_lock.sh` 并发冲突；非产品红，重试即可） |
 
-**最新实测计数（2026-10-28 18:1x C4 终态，Windows 11 / moon 0.1.20261016 / node v25.2.1；Windows 与 WSL 四步 `RESULT: PASS`，互操作 `--strict --require-negative` 47/47）**
+**最新实测计数（2026-11-26 四步门禁，Windows + MSVC / moon 0.1.20261104；`RESULT: PASS`；
+下表分包行为 C4 终态快照读数（参考），当前权威读数 = 项目级行 + `TEST_REPORT.md`）**
 
 > ⚠️ C2 轮并行 lane（crypto/session/business）仍在持续追加测试，**跨 lane 总数会继续变化**；
 > 本表数字为上述快照时点实测，最终数字以 `bash scripts/test_all.sh`（qa 终验）输出为准；
@@ -366,7 +369,7 @@ bash scripts/test_all.sh           # 跨平台总入口（自动修 PATH，抓�
 | `test-suit/rhop_interact`（js） | 28 | 全绿 |
 | `test-suit/rhop_business`（wasm / js / native） | 10 / 69 / 10 | 全绿 |
 | `test-suit/rhop_task`（wasm / js / native，P2a+P2b） | 46 / 103 / 46 | 全绿 |
-| **全模块（项目级）** | **wasm 615 / js 851 / native 615**（C4 终态，双平台一致） | 全绿 |
+| **全模块（项目级）** | **check 0 errors / wasm 638 / js 893 / native 675**（2026-11-26 实测） | 全绿 |
 
 跨实现一致性由 `test-suit/rhop_js/fixtures/vools_vectors.json`（真实 vools-rhop 生成的 envelope 字节 /
 checksum / canonical JSON / digest / signer 向量）锁定，`scripts/verify_interop.py` 可反向复核。

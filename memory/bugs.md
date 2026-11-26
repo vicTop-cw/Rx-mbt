@@ -176,3 +176,164 @@ rhop_native `seen_key` 弃 replace 改 `normalize_path`，与 js 侧同口径。
 （gcm_tag 直调==手工链）四锚全绿；_q3only 保持 native-only 门控。
 **注**：`test-suit/_q3only/` 被 .gitignore:71 刻意排除（本地诊断区，git ls-files 为空），
 k4 修复仅存本地工作树、不入库；远端克隆不含该目录，native 全量门以本地跑数为准。
+
+## BUG-5 [2026-11-25T00:00:00Z] [high] OPEN
+- summary: `rhop/cipher_gcm.mbt` 的 native FFI 路径在短 key / 短 iv 输入下越界 panic（内存安全 + 可用性）
+- detail:
+
+  **现象**：native 目标下用长度短于规范要求的 AES key（<16B）或 GCM IV（<12B）调
+  `gcm_tag` / seal-open 路径时，FFI 侧按固定长度读写字节，越界访问 ⇒ runtime panic；
+  js 目标无此形态（js 走纯 MoonBit/JS 实现，无裸指针越界）。
+
+  **影响面**：调用方传入异常长度参数时不是拿到确定性错误码，而是进程级崩溃 ——
+  对 MCP server 这类长驻进程即 DoS 面；同族形状（「外部输入长度未校验就交给定长 FFI」）
+  是本仓 BUG-133「把 C 侧裸指针当 MoonBit 对象回传」的同源家族（一个是回传方向、
+  一个是入参方向），值得在同一条修复轮里一并复查 rhop 全部定长 FFI 边界。
+
+  **建议修法**：在 native 分支入口加长度闸（key 必须 ∈ {16,24,32}、IV 必须 ≥12B 且
+  符合所选模式），不满足时返回确定性 `Err`/false 而非进 FFI；补 native 白盒锁
+  （短 key、短 iv 各一格断言「返回错误而非 panic」），并加变异对照（删长度闸必红）。
+
+- evidence:
+  - 来源：FIST-Mbt BugHunter 自驱狩猎 2026-11-24 第 7 条（唯一非本仓发现，归属兄弟仓
+    rx-mbt）；通过 triage-validation 7-Q 门。原始报告：
+    `E:/IDEProjects/AI/FIST-Mbt/reports/2026-11-24-bughunter-selfhunt-findings-report.md`
+  - ⚠️ **证据等级**：本轮入账人（freebuff）**未直读 rx-mbt 源码逐行复核**，上表形态描述
+    转述自该报告；修单开工前须由执行者重跑最小复现核实「panic 发生在哪一层、
+    native/js 是否真分叉」，再定修法（与本仓 BUG-652~657 均已逐行直读不同，
+    此条按报告口径入账）。
+  - 归属：rx-mbt（远程 https://github.com/vicTop-cw/RX-MBT ），本仓 `moon.mod` 依赖
+    `@rx.*`（见 AGENTS.md「同族一源库（rx-mbt）」节）。
+
+- reported_by: freebuff（入账）；原始发现者：BugHunter 自驱狩猎子代理
+
+### 复核(2026-11-26 / T0r166 rx-mbt 源码轨，逐行直读)
+
+**结论：本条成立，根因确认并细化 —— 业务路径安全，不安全面是 pub 低阶 API。**
+- 确认：`cipher_gcm.mbt` 的 `gcm_seal` / `gcm_tag` / `aes256_key_expand` /
+  `aes256_encrypt_block`（均 pub）对 key/iv/block 直接下标取值，key<32B / iv<12B /
+  block<16B 时 MoonBit 容器下标越界 → runtime error（panic）；`gcm_open` 有 iv/tag
+  长度闸但**无 key 闸**（短 key 同样 panic）。
+- 细化：业务路径（`RhopCipherAesGcmNative::encrypt/decrypt`）走 `derived_key32()`
+  （PBKDF2 恒 32B）+ `random_iv()`（恒 12B），天然安全；不安全面是对外暴露的
+  pub 原语被直接传参时。
+- **未当场修原因**：正解需把 pub 签名 Result 化（或加安全包装 + 废弃旧签名）→
+  semver breaking，影响下游 mcp-watcher（0.4.8 明示「公共签名与 js 轨同形零变更」）
+  → 需 owner 决策 0.5.0 方案。维持 OPEN。
+
+## BUG-6 [2026-11-26T00:00:00Z] [high] FIXED
+- summary: monitor native `moonbit_fs_list_rhop`（C stub）四病症：①固定 65KB 栈缓冲无长度检查（约 5000 短名 / 330 长名条目即栈溢出）②文件名未 JSON 转义（POSIX 特殊字符名 → 非法 JSON → MoonBit 侧静默 Ok([])，watcher 丢整目录）③Windows 分支 255 字节固定缓冲截断长中文文件名 ④POSIX 分支 `st_mtv_sec` 笔误字段（从未在 POSIX 编译过）
+- detail:
+
+  **位置**：`monitor/fs_native_stubs.c` `moonbit_fs_list_rhop`（原 L231-341）；
+  消费链 `rhop/rhop_native.mbt` `from_filesystem` 轮询循环 + `monitor/fs_native.mbt`
+  `fs_list_rhop_impl`（JSON parse 在 :106-108）。
+
+  ① `char json[65536]` 无长度检查累加 → 栈溢出（内存破坏；MSVC /GS 下 abort，
+  理论可被利用）。可达面：共享目录的 .rhop 文件由 watcher 每轮枚举——能写共享
+  目录的对端/攻击者可让 watcher 进程崩溃（DoS）。
+  ② 文件名直接拼 JSON 数组无转义：POSIX（WSL/Linux）下含 `"` `\` 控制字符的文件名
+  合法 → 产出非法 JSON → `@json.parse` 失败**静默返回 Ok([])**（比报错更隐蔽：
+  watcher 丢该目录全部文件、无日志）。Windows NTFS 非法字符集下不可现形，但
+  WSL 轨是本仓支持面（test_all.sh 有 WSL lane）。
+  ③ Windows 分支 `WideCharToMultiByte(..., utf8_name, 255, ...)` 固定 255 字节：
+  255 宽字符 ≈ 765 UTF-8 字节（CJK）→ 长中文名截断 → 下游按错路径读失败。
+  ④（加固，非独立发现）`fs_stat` / `fs_exists` / `fs_remove` 以 `-1` 长度调
+  `MultiByteToWideChar`，假设 FFI 入参 NUL 终止（潜在越界读）→ 改显式真实长度
+  + 手工补 NUL；④ 顺带修 `fs_stat` POSIX 分支 `st.st_mtv_sec` 笔误
+  （不存在字段，POSIX 分支从未编译 → 改 `st.st_mtim.tv_sec`）。
+
+- evidence:
+  - 回归锚：`rhop/rhop_native_wbtest.mbt`「fs_list_rhop: 340 个长名文件不溢出」
+    （340 × 204 字符名 → JSON 总量约 70KB > 旧 65536；修前栈溢出崩溃测试进程，
+    修后 340/340 全量返回）+「fs_list_rhop: 特殊字符文件名回环」（100 汉字
+    长名回环 + `q"uote.rhop` 回环；后者仅 POSIX 可创建，Windows 创建失败跳过）。
+  - 全量门读数：见 CHANGELOG [0.4.8] T0r166 审计轮条目。
+- reported_by: workbuddy（FIST-Mbt T0r166 源码审计轨）
+
+### FIXED(2026-11-26 / T0r166)
+
+**修法**（`moonbit_fs_list_rhop` 双平台分支重写）：① 动态增长缓冲（realloc 倍增，
+固定栈缓冲退役）；② RFC 8259 最小集转义（`"`→`\"`、`\`→`\\`、控制字符→`\u00XX`）；
+③ 宽字符→UTF-8 按真实长度动态 sizing；语义不变（目录不存在 → 空字节 → MoonBit 侧
+经 fs_stat 判「不存在」；目录存在但空 → `[]` → Ok([])）。④ stat/exists/remove
+三处显式长度 + fs_stat POSIX 笔误修正。
+**改动面**：仅 `monitor/fs_native_stubs.c`（C stub；`.mbti` 接口与 MoonBit 侧
+协议零变化）。
+
+**小记（2026-11-27）**：本轮修复的动态缓冲倍增 `jbuf_reserve` 补了 `cap=0`
+防御（与 BUG-7 在途缺陷同型；本处调用方初值 cap=4096，非触发点，纯防御）。
+
+## BUG-7 [2026-11-26T00:00:00Z] [high] FIXED
+- summary: rhop native `moonbit_cmd_run`（C stub）三病症：①Windows cmdline 固定 char[4096] 栈缓冲无边界检查（prog+args ≥ 4096 栈溢出）②argv 拼接无引号，含空格参数被 CreateProcessW 解析拆分（子进程收到错误 argv）③两平台输出只在进程退出后读取 → 子进程输出超管道容量（Windows 默认 4KB / POSIX 64KB）死锁到超时，误报 "timeout"（默认 3600s 策略表现为挂一小时后报错）
+- detail:
+
+  **位置**：`rhop/rhop_fs_native_stubs.c` `moonbit_cmd_run`（原 L38-359）；
+  消费链 `rhop_task/task_exec.mbt` `run_cli`（native 分支，协议 v2 解码 L400-463）
+  → mcp-watcher command action / watch 任务命令执行。
+
+  ① Windows 分支把 prog+args 无长度检查累进 `char cmdline[4096]` → 栈溢出
+  （内存破坏；argv 经任务载荷可控——能提交任务者可在 mcp-watcher 进程内越界写）。
+  ② 拼接无引号：`console.log('A && B; C')` 单参数被 CreateProcessW 解析拆成
+  多参数（不经 shell，非注入，但命令语义被破坏——含空格的路径静默变错参数）。
+  js 目标同形用例已绿（spawnSync 传 argv 数组）⇒ 佐证 native 分支为缺陷所在。
+  ③ 旧实现两平台都在进程退出后才单次 read 输出；子进程输出超管道容量时子进程
+  阻塞在 write、父进程阻塞在等进程 → 死锁 → 策略超时误报 "timeout"。
+  功能性缺陷：任何输出 > 64KB（POSIX）/ > 4KB（Windows）的 watch 命令任务
+  恒误报 timeout，且无报错可诊断。
+  ④（加固）POSIX 分支 `status` 在 waitpid 返回 -1 路径未初始化即被
+  WIFEXITED 使用（UB）→ 先初始化、仅成功回收时采用。
+
+- evidence:
+  - 回归锚：`test-suit/rhop_task/task_exec_native_test.mbt` 三格——
+    ① `node -e "console.log('A && B; C')"` 断言 ok + 输出精确 `A && B; C`
+    （修前参数被拆 → 语法错误 ok=false）；
+    ② `node -e "process.stdout.write('A'.repeat(200000))"` 断言 ok + 输出 ≥ 200000
+    （修前 30-60s 超时误报 "timeout"）；
+    ③ 5000 字符单参数断言 ok（修前栈溢出崩溃）。
+  - 全量门读数：见 CHANGELOG [0.4.8] T0r166 审计轮条目。
+- reported_by: workbuddy（FIST-Mbt T0r166 源码审计轨）
+
+### FIXED(2026-11-26 / T0r166)
+
+**修法**（`moonbit_cmd_run` 重写，双平台分支）：① cmdline 改动态缓冲；
+② 按 CommandLineToArgvW 兼容规则逐参数加引号（程序名同规则处理：空参数/含
+空格、tab、\r、\n 加引号，内嵌引号转义，结尾反斜杠翻倍）；③ 等待期间并发抽干
+管道（Windows：PeekNamedPipe+ReadFile 精确读；POSIX：O_NONBLOCK + read 至
+EAGAIN/EOF）+ 输出 64MB 单流上限（超限只抽干不存：防子进程阻塞、防不可控
+命令无界内存）；④ status 初始化。协议 v2 与 "timeout" 哨兵不变，
+MoonBit 侧解码零变更。
+**改动面**：`rhop/rhop_fs_native_stubs.c`（C stub 重写）+ 新
+`test-suit/rhop_task/task_exec_native_test.mbt`（native 门控）+
+`test-suit/rhop_task/moon.pkg` 加一行门控。
+
+**第 2 次门禁小记（2026-11-27）**：本轮修复首版引入在途缺陷——`grow_char_buf`
+倍增从 `cap=0` 起步（0×2 恒 0）→ 子进程一产生输出，首次缓冲增长即死循环；
+第 2 次门禁 native 步 600s 超时被杀（`rhop_task.blackbox_test.exe` exit 143，
+该二进制内 4 用例中 2 例真实 spawn `echo` 并产生输出）。定位路径：直接执行
+挂死二进制（1.5s panic 无测试输出，先误判为 C 层问题）→ 带门禁 PATH 复跑
+（同 panic，排除 PATH）→ C 探针（链接生产 stub + moon 运行时）+ 运行时源码
+核对（`moonbit_make_bytes(0)` 为合法对象，0 字节路径安全）→ 读生成驱动
+源码锁定真实挂死点为 `grow_char_buf`（门禁上下文）与「无参直接执行 panic」
+（`cli_args[1]` 越界，moon 0.1.20261104 生成驱动特性，非本仓缺陷——`moon test`
+恒以 `file:start-end/...` 传参；带参直接执行 `task_exec_test.mbt:0-4` 4 用例
+全绿）。修法：倍增从非零基数（64）起步；`monitor/fs_native_stubs.c` 同型
+`jbuf_reserve` 同补防御。第 3 次门禁四步全绿（native 680/680）。
+
+## BUG-8 [2026-11-26T00:00:00Z] [low] OPEN
+- summary: `rhop/relay.mbt` /pkg PUT 无 body 上限 + token=None 时零鉴权（MVP 设计；默认 host 127.0.0.1 回环，参考实现 vools 同语义）
+- detail:
+  配置将监听地址设为回环外且 token=None 时，任意客户端可无限写入内存 Map
+  （无界内存增长 = DoS）。默认配置（回环 + token）不受影响。
+  修法方向：PUT 处强制 max body bytes（超限拒收）；host 非回环时强制
+  token 非 None 或文档化该约束。本轮不修（MVP 语义 + 需产品决策是否拒收）。
+- reported_by: workbuddy（FIST-Mbt T0r166 源码审计轨）
+
+## BUG-9 [2026-11-26T00:00:00Z] [low] OPEN
+- summary: `cmd/watch_server/main.mbt` / `cmd/watch_file_server/main.mbt` flag 为末参时 `args[i+1]` 越界 → runtime error（index out of range）
+- detail:
+  CLI flag 缺值（flag 为最后一个参数）时 `args[i+1]` 下标越界 → 进程以
+  runtime error 退出而非 usage 报错。两者均为测试 harness CLI，无 HTTP 面，
+  影响低。修法方向：越界检查 + usage 报错。本轮不修（测试工具，门禁流程内
+  无回归锚）。
+- reported_by: workbuddy（FIST-Mbt T0r166 源码审计轨）

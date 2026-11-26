@@ -1,0 +1,9 @@
+args parsed: file=E:\IDEProjects\AI\rx-mbt\tests\harness\run_file_clean\target.txt results=E:\IDEProjects\AI\rx-mbt\tests\harness\run_file_clean\results.jsonl
+poll interval set to 30ms
+baseline stat ok: mtime_ns=1795595731384570200 size=2
+ready sentinel written
+subscribe start
+event 1: modify E:\IDEProjects\AI\rx-mbt\tests\harness\run_file_clean\target.txt
+event 2: modify E:\IDEProjects\AI\rx-mbt\tests\harness\run_file_clean\target.txt
+event 3: delete E:\IDEProjects\AI\rx-mbt\tests\harness\run_file_clean\target.txt
+subscribe returned（循环已退出）

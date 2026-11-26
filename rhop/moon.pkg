@@ -1,6 +1,7 @@
 import {
   "vicTop-cw/RX-MBT/monitor",
   "vicTop-cw/RX-MBT/rx",
+  "vicTop-cw/RX-MBT/sqlite" @sqlite,
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
@@ -24,4 +25,6 @@ options(
   },
   "native-stub": [ "rhop_fs_native_stubs.c" ],
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  // native 轨 rhop_db_* 走 @sqlite C FFI：本包自身 native 测试可执行文件也要带 vendor 导入库
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

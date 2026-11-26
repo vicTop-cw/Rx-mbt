@@ -36,6 +36,7 @@ static volatile int g_tail = 0;   // 读位置（MoonBit 侧）
 
 static CRITICAL_SECTION g_cs;
 static HANDLE g_stop_event = NULL;
+static HANDLE g_started_event = NULL;   // 线程完成目录句柄打开后置位
 static HANDLE g_thread = NULL;
 static HANDLE g_dir_handle = NULL;
 static char g_watch_path[WATCH_PATH_MAX];
@@ -93,9 +94,17 @@ static DWORD WINAPI watch_thread(LPVOID arg) {
       NULL);
   free(wide_path);
   if (hDir == INVALID_HANDLE_VALUE) {
+    // 失败也要置位就绪事件：否则调用方永久等待（可诊断的启动失败）
+    if (g_started_event) SetEvent(g_started_event);
     return 2;
   }
   g_dir_handle = hDir;
+
+  // 启动就绪握手：目录句柄打开成功后才置位。
+  // 修复竞态：此前 moonbit_watch_start 只 CreateThread 即返回，C 线程尚未
+  // 完成 CreateFileW 时调用方的首个 create/modify 就已被触发，内核通知
+  // 落在监听建立之前而永久丢失（实测 harness 首事件漂移缺失）。
+  if (g_started_event) SetEvent(g_started_event);
 
   // 同步阻塞读循环（后台线程内阻塞安全）
   char raw[65536];
@@ -202,10 +211,28 @@ void moonbit_watch_start(moonbit_bytes_t path, int32_t recursive) {
   g_watch_path[path_len] = '\0';
   g_recursive = recursive ? 1 : 0;
 
+  g_started_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+  if (!g_started_event) return;
+
   g_stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
-  if (!g_stop_event) return;
+  if (!g_stop_event) {
+    CloseHandle(g_started_event);
+    g_started_event = NULL;
+    return;
+  }
 
   g_thread = CreateThread(NULL, 0, watch_thread, NULL, 0, NULL);
+  if (!g_thread) {
+    CloseHandle(g_started_event);
+    g_started_event = NULL;
+    CloseHandle(g_stop_event);
+    g_stop_event = NULL;
+    return;
+  }
+
+  // 等线程完成目录句柄打开（就绪握手）：确保 start 返回时监听已生效，
+  // 此后到达的内核事件不会落在监听建立之前而丢失。
+  WaitForSingleObject(g_started_event, 2000);
 }
 
 ///|
@@ -247,6 +274,10 @@ void moonbit_watch_stop() {
     }
     CloseHandle(g_stop_event);
     g_stop_event = NULL;
+  }
+  if (g_started_event) {
+    CloseHandle(g_started_event);
+    g_started_event = NULL;
   }
   DeleteCriticalSection(&g_cs);
   g_head = 0;

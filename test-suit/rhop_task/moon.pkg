@@ -14,7 +14,10 @@ options(
     "task_queue_test.mbt": [ "js" ],
     "task_heartbeat_test.mbt": [ "js" ],
     "task_exec_test.mbt": [ "js" ],
+    "task_exec_native_test.mbt": [ "native" ],
     "task_sync_test.mbt": [ "js" ],
     "c4_e2e_test.mbt": [ "js" ],
   },
+  // 链接 rhop_task（native 轨走 @sqlite C FFI）：native 测试可执行文件带 vendor 导入库
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

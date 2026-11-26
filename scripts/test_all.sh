@@ -39,6 +39,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PROJECT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
 cd "$PROJECT_DIR" || { echo "FATAL: 无法进入项目目录 $PROJECT_DIR" >&2; exit 2; }
 
+# native 可执行文件运行时需要内置 SQLite DLL：sqlite 包链接 sqlite/vendor/sqlite3.lib，
+# MoonBit 不跨包传播 link flags，各最终可执行文件都需要该 dll；统一把目录前置进
+# PATH 让加载器定位 sqlite3.dll（与 mcp-watcher/scripts/test_all.sh 同口径，2026-11-26 补）。
+export PATH="$PROJECT_DIR/sqlite/vendor:$PATH"
+
 SKIP_LIST=""
 QUIET=0
 # C2 审计 Q2：默认允许挂死清理；需要人工保留现场可设 RX_MBT_NO_CLEANUP=1

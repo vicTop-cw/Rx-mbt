@@ -1,0 +1,11 @@
+args parsed: watch_dir=E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch results=E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\results.jsonl
+poll interval set to 50ms
+event 1: create E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\a.txt
+event 2: modify E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\a.txt
+event 3: modify E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\a.txt
+event 4: modify E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\a.txt
+event 5: delete E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\a.txt
+event 6: create E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\b.txt
+event 7: delete E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\b.txt
+event 8: create E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\sub
+event 9: delete E:\IDEProjects\AI\rx-mbt\tests\harness\run_folder\watch\sub

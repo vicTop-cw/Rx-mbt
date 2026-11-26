@@ -87,3 +87,77 @@ test "rhop-native  seen_key：多段反斜杠路径全归一化" {
   assert_eq(seen_key("C:\\a\\b\\x.rhop"), "C:/a/b/x.rhop")
   assert_eq(seen_key("C:/a/x.rhop"), "C:/a/x.rhop")
 }
+
+///|
+async test "fs_list_rhop: 340 个长名文件不溢出（BUG-6① 回归：旧固定 65KB 栈缓冲 ~330 条目即栈溢出）" {
+  let tmp_dir = "./rhop_list_test"
+  let n = 340
+  for i in 0..<n {
+    // 204 字符文件名 → 每条约 207 字节 JSON → 总量 ~70KB > 旧 65536 上限
+    let name = "f" + i.to_string() + list_pad() + ".rhop"
+    let _ = fs_write_atomic(tmp_dir + "/" + name, "x")
+  }
+  match fs_list_rhop(tmp_dir) {
+    Ok(flist) => assert_eq(flist.length(), n)
+    Err(_) => fail("fs_list_rhop failed (长目录)")
+  }
+  // 清理
+  for i in 0..<n {
+    let name = "f" + i.to_string() + list_pad() + ".rhop"
+    let _ = fs_remove(tmp_dir + "/" + name)
+  }
+}
+
+///|
+fn list_pad() -> String {
+  let mut pad = ""
+  for _ in 0..<195 {
+    pad = pad + "a"
+  }
+  pad
+}
+
+///|
+fn list_contains(flist : Array[String], name : String) -> Bool {
+  let found = Ref::Ref(false)
+  for f in flist {
+    if f == name {
+      found.val = true
+    }
+  }
+  found.val
+}
+
+///|
+async test "fs_list_rhop: 特殊字符文件名回环（BUG-6②③ 回归：旧无 JSON 转义 → 非法 JSON 静默空列表；旧 255 字节缓冲截断长中文名）" {
+  let tmp_dir = "./rhop_list_test"
+  let _ = fs_write_atomic(tmp_dir + "/.dummy", "")
+  // 长中文名：100 汉字 = 300 UTF-8 字节 > 旧 Windows 分支 255 字节固定缓冲
+  let mut cn = ""
+  for _ in 0..<100 {
+    cn = cn + "文"
+  }
+  let cn_name = cn + ".rhop"
+  match fs_write_atomic(tmp_dir + "/" + cn_name, "x") {
+    Ok(_) =>
+      match fs_list_rhop(tmp_dir) {
+        Ok(flist) => assert_true(list_contains(flist, cn_name))
+        Err(_) => fail("fs_list_rhop failed（长中文名）")
+      }
+    Err(_) => fail("长中文名文件写入应成功")
+  }
+  let _ = fs_remove(tmp_dir + "/" + cn_name)
+  // 含引号文件名：POSIX 合法、Windows NTFS 拒绝 → 创建失败则跳过（平台差异）
+  let q_name = "q\"uote.rhop"
+  match fs_write_atomic(tmp_dir + "/" + q_name, "x") {
+    Ok(_) =>
+      match fs_list_rhop(tmp_dir) {
+        Ok(flist) =>
+          // 旧实现：C 侧产出非法 JSON，MoonBit 侧 parse 失败静默 Ok([]) → list_contains 恒 false
+          assert_true(list_contains(flist, q_name))
+        Err(_) => fail("fs_list_rhop failed（引号名）")
+      }
+    Err(_) => ()
+  }
+  let _ = fs_remove(tmp_dir + "/" + q_name)
+}

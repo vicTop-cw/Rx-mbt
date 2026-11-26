@@ -1,5 +1,10 @@
 # PLAN · rx-mbt 0.4.4 缺口实测与收口计划（2026-11-18）
 
+> ⚠️ **已被取代（2026-11-23）**：本计划的 R1/R2 口径由 `PLAN-2026-11-23-prerequisite-dependencies.md`
+> §0「已完成能力清单」取代。R1（native AES-GCM）**已落地**（v0.4.5，`rhop/cipher_gcm.mbt`）；
+> R2（native 执行臂）**已落地**（v0.4.1 `moonbit_cmd_run` C FFI，`rhop_task/task_exec.mbt`）；
+> R3（cron 上游化）仍为可选项。原文保留，不篡改历史；以下为原文。
+>
 > 本文是**实测后**的缺口清单（逐文件看源码核实，非照抄旧计划），并给出收口顺序。
 > 旧计划 `PLAN-mcp-watcher-apis.md` 的 R1（真实时钟）已落地，本文只列**仍然真缺**的部分。
 
@@ -16,7 +21,7 @@
 
 ## 二、收口计划（按优先级）
 
-### R1 · native AES-GCM 密码臂（高，阻塞 fist-mbt 跨机池加密）
+### R1 · native AES-GCM 密码臂（高，**✅ 已完成：v0.4.5** `rhop/cipher_gcm.mbt`）
 
 - 目标：`RhopCipher` 新增 native 实现（`RhopCipherAesGcmNative`），`rhop_native.mbt` 收发链路换真加密。
 - 约束：不引入 OpenSSL（遵循 `rhop_native.mbt` 头注）。两条路线二选一：
@@ -25,7 +30,7 @@
 - 验收：js(AES-GCM) ↔ native(AES-GCM) 互加密互解密对拍全绿；`encrypt_json` 失败不再返回空串（改 Result）。
 - 连带收益：解除 mcp-watcher「加密动作 🚧 明确降级」的阻塞。
 
-### R2 · `ExecPolicy` native 执行臂（中）
+### R2 · `ExecPolicy` native 执行臂（中，**✅ 已完成：v0.4.1** `moonbit_cmd_run` C FFI）
 
 - 目标：`run_cli`/`task_exec` 补 native 进程启动（`@ffi` spawn + 管道回采），白名单/超时语义与 js 轨 1:1。
 - 验收：native 轨按白名单放行/拒绝对拍 + 超时杀进程用例。

@@ -1,0 +1,9 @@
+{"event":"create","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\a.txt","ts":0}
+{"event":"modify","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\a.txt","ts":0}
+{"event":"modify","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\a.txt","ts":0}
+{"event":"modify","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\a.txt","ts":0}
+{"event":"delete","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\a.txt","ts":0}
+{"event":"create","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\b.txt","ts":0}
+{"event":"delete","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\b.txt","ts":0}
+{"event":"create","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\sub","ts":0}
+{"event":"delete","path":"E:\\IDEProjects\\AI\\rx-mbt\\tests\\harness\\run_folder\\watch\\sub","ts":0}

@@ -1,7 +1,16 @@
 ﻿{
-    "generated_at":  "2026-10-15 10:49:46",
-    "moon_version":  "moon 0.1.20260920 (914d7da 2026-09-20)",
+    "generated_at":  "2026-10-15 10:49:46（历史快照，权威读数见 authoritative_snapshot）",
+    "moon_version":  "moon 0.1.20260920 (914d7da 2026-09-20)（历史快照）",
     "target":  "wasm",
+    "authoritative_snapshot":  {
+                            "generated_at":  "2026-11-26（bash scripts/test_all.sh 实测）",
+                            "moon_version":  "moon 0.1.20261104 (940aa18 2026-11-04)",
+                            "result":  "PASS（四步全绿）",
+                            "check":  "0 errors",
+                            "wasm":  { "total":  638, "passed":  638, "failed":  0 },
+                            "js":  { "total":  893, "passed":  893, "failed":  0 },
+                            "native":  { "total":  675, "passed":  675, "failed":  0 }
+                        },
     "summary":  {
                     "total":  400,
                     "passed":  400,

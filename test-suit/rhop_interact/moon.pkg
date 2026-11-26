@@ -5,4 +5,6 @@ import {
 
 options(
   targets: { "interact_test.mbt": [ "js" ] },
+  // 链接 rhop（native 轨走 @sqlite C FFI）：native 测试可执行文件带 vendor 导入库
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

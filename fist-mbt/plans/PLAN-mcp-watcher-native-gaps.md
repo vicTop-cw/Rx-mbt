@@ -126,3 +126,24 @@ daemon 的事件源与 action 执行的命根子。详见 ISSUES 文档 ISS-1~4�
   不嵌在 `moon test` 内强跑；本机跑通为准，CI 行为如实标注。
 - **风险 4｜P1 超时杀进程的平台差异**（Windows taskkill vs POSIX kill）：
   超时用例先以「返回 Timeout」为验收，进程回收完备性在 P3 评估。
+
+---
+
+## 5. 清点定案问题清单（T0r162，2026-11-26，待 human_steward 定案）
+
+> 本节为 2026-11-26 T0r162 清点记录；draft 状态不改，以下为代码实测。
+
+**各阶段达成情况（代码证据）**：
+
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| P0 门禁回绿 + 账本 | ✅ 达成 | 2026-11-26 四步门禁全绿（check 0 errors / wasm 638 / js 893 / native 675）；`task_exec_test.mbt` js 用例按 §P0-1 以 `#cfg(target="js")` 门控（L9）；TEST_REPORT 已按实测重生成 |
+| P1 native 命令执行 | ✅ 主链路达成，1 项残留 | `task_exec.mbt`：`run_cli` native C FFI（L390-463，`moonbit_cmd_run` 协议 v2）+ `run_command` 非 js 版（L608，`#cfg(not(target="js"))`）真实执行并发射 `CommandResult`；**残留**：`duration_ms` 在 js / 非 js 两版均写死 `0L`（L589 / L670），§P1-2「真实墙钟差值」未落实，验收表 #4 的「duration_ms > 0」当前不成立，且无用例锁定 |
+| P2 watch 真实化 + 双进程物料 | ✅ 达成 | `monitor/watcher_native.mbt` native 内核事件路线（0.4.4 修路径粘连）；0.4.7 CHANGELOG：`watch_folder` 双进程 9/9、`watch_file` modify×2+delete 全命中；物料在 `tests/harness/{start_server.*,start_file_server.bat,run_harness.py,run_file_harness.py}`，原始证据 `run_file_clean/results.jsonl` |
+| P3 事件驱动真后端 | ⛔ 未实施 | 计划正文自述「stretch，另立计划交拍板」，不在本轮范围 |
+
+**定案问题**（需 human_steward 拍板）：
+
+1. **关闭与否**：P0 / P1（主链路）/ P2 均已实际落地，本计划是否按「superseded」关闭？
+2. **`duration_ms` 残留**：若关闭，此残留（`run_command` 两版写死 `0L`）记入哪个新计划跟踪？若不关闭，是否补一个小实施轮（`run_cli` 外裹真实墙钟测量 + 1 条 duration 断言用例，改动面约 2 处 + 1 用例）？
+3. **P3 升级**：事件驱动增强（ReadDirectoryChangesW + is_dir / rename_cookie）是否另立计划？
