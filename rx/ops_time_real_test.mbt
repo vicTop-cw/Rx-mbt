@@ -160,17 +160,21 @@ test "EventBus publish 默认 at：install_real_clock_with 后使用注入墙钟
 
 ///|
 #cfg(not(target="wasm"))
+// —— 真实墙钟测试（js/native）——
+// 1.0rc async 运行时驱动后台任务有启动延迟与 sleep 粒度，各断言边距按
+// 「sleep ≫ 时间窗」取足（驱动 max_ticks=100 ⇒ 5ms×100=500ms 驱动时长），
+// 避免时序竞态假红（2026-11-27 工具链升级实测确定）。
 async test "real_interval 真实节拍：安装真实时钟 + 驱动循环按真实毫秒递增发射" {
   @rx.install_real_clock()
   @async.with_task_group <| tg => {
     tg.spawn_bg(no_wait=true) <| () => {
-      @rx.drive_real_clock(5L, max_ticks=30L)
+      @rx.drive_real_clock(5L, max_ticks=100L)
     }
     let got = Ref::Ref(Array(capacity=0))
     let sub = @rx.real_interval(10L).subscribe_on_next(fn(v : Int64) {
       got.val.push(v)
     })
-    @async.sleep(80)
+    @async.sleep(200)
     sub.dispose()
     assert_true(got.val.length() >= 2)
     // 严格递增
@@ -187,19 +191,19 @@ async test "real_timer 真实延迟：ms 后发射 0 并完成" {
   @rx.install_real_clock()
   @async.with_task_group <| tg => {
     tg.spawn_bg(no_wait=true) <| () => {
-      @rx.drive_real_clock(5L, max_ticks=30L)
+      @rx.drive_real_clock(5L, max_ticks=100L)
     }
     let got = Ref::Ref(Array(capacity=0))
     let completed = Ref::Ref(false)
-    let sub = @rx.real_timer(20L).subscribe(
+    let sub = @rx.real_timer(50L).subscribe(
       @rx.Observer::new(fn(v : Int64) { got.val.push(v) }, fn(_e : Unit) {  }, fn() {
         completed.val = true
       }),
     )
-    @async.sleep(10)
-    // 20ms 未到：墙钟最多推进约 10ms，不应发射
+    @async.sleep(20)
+    // 50ms 未到：墙钟最多推进约 20ms，不应发射
     assert_true(got.val.length() == 0)
-    @async.sleep(30)
+    @async.sleep(100)
     assert_eq(got.val, [0L])
     assert_true(completed.val)
     sub.dispose()
@@ -213,7 +217,7 @@ async test "debounce_real 真实化：真实墙钟窗口结束后发出最后一
   @rx.install_real_clock()
   @async.with_task_group <| tg => {
     tg.spawn_bg(no_wait=true) <| () => {
-      @rx.drive_real_clock(5L, max_ticks=30L)
+      @rx.drive_real_clock(5L, max_ticks=100L)
     }
     let subj : @rx.PublishSubject[Int32, Unit] = @rx.PublishSubject::new()
     let got = Ref::Ref(Array(capacity=0))
@@ -222,9 +226,9 @@ async test "debounce_real 真实化：真实墙钟窗口结束后发出最后一
       .debounce_real(30L)
       .subscribe_on_next(fn(v : Int32) { got.val.push(v) })
     subj.on_next(1)
-    @async.sleep(50) // 30ms 窗口到期 → 发出 1
+    @async.sleep(150) // 30ms 窗口到期 → 发出 1
     subj.on_next(2)
-    @async.sleep(50) // 再次到期 → 发出 2
+    @async.sleep(150) // 再次到期 → 发出 2
     assert_eq(got.val, [1, 2])
   }
   @rx.uninstall_real_clock()
@@ -236,7 +240,7 @@ async test "throttle_real 真实化：真实墙钟每窗口最多放行一个值
   @rx.install_real_clock()
   @async.with_task_group <| tg => {
     tg.spawn_bg(no_wait=true) <| () => {
-      @rx.drive_real_clock(5L, max_ticks=30L)
+      @rx.drive_real_clock(5L, max_ticks=100L)
     }
     let subj : @rx.PublishSubject[Int32, Unit] = @rx.PublishSubject::new()
     let got = Ref::Ref(Array(capacity=0))
@@ -246,10 +250,10 @@ async test "throttle_real 真实化：真实墙钟每窗口最多放行一个值
       .subscribe_on_next(fn(v : Int32) { got.val.push(v) })
     subj.on_next(1) // 放行
     subj.on_next(2) // 拦截
-    @async.sleep(40)
+    @async.sleep(150)
     subj.on_next(3) // 30ms 已过，放行
     subj.on_next(4) // 拦截
-    @async.sleep(40)
+    @async.sleep(150)
     assert_eq(got.val, [1, 3])
   }
   @rx.uninstall_real_clock()

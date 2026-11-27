@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-11-27
+
+### Changed（MoonBit 1.0rc 工具链适配）
+
+- `moon.mod` 移除 `moonbitlang/async@0.22.9` 依赖：1.0rc 起 async 并入核心（`moonbitlang/core/async`），`@async` 解析到 core。
+- `rhop/envelope.mbt`：1.0rc 弃用 `@json.parse` 的 `max_nesting_depth` 参数（core #3028）且不再拒绝超深输入，`MAX_ENVELOPE_NESTING_DEPTH=1000` 契约改由本模块解析后显式执行（显式栈迭代、不递归；口径与旧核心一致——1000 层容器可读、1001 层被拒）。API 面不变，读写深度不对称的固定行为保留并有回归用例钉死。
+- `rx/ops_time_real_test.mbt`：4 个真实时钟 async 测试加大时序边距（驱动 `max_ticks` 30→100，sleep 按「sleep ≫ 时间窗」口径放宽），适配 1.0rc async 运行时的驱动任务启动延迟与 sleep 粒度，消除时序竞态 flaky 假红。
+
+### Fixed
+
+- 版本漂移：v0.5.0 tag 打出时 `moon.mod` 仍停留在 0.4.8；本版本起 `moon.mod` 版本与 tag 对齐（0.5.1）。
+
 ## [0.5.0] - 2026-11-27
 
 ### Fixed（T0r166 审计轮清欠）

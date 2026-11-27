@@ -11,9 +11,13 @@
 // ============================================================================
 
 ///|
-/// 信封反序列化允许的最大 JSON 嵌套深度。
+/// 信封反序列化允许的最大 JSON 嵌套深度（对象/数组层数，与旧核心
+/// `@json.parse` 的 `max_nesting_depth` 口径一致：1000 层容器可读、1001 层被拒）。
 ///
-/// 显式取值（而非依赖 `@json.parse` 的默认值）以免核心库默认值变化导致行为漂移；
+/// 显式取值以免核心库行为漂移。注意 1.0rc 起核心已**弃用** `@json.parse` 的
+/// `max_nesting_depth` 参数（moonbit core #3028）：该参数不再拒绝超深输入
+/// （仅作为递归/迭代解析器的切换阈值），故本上限改由本模块在解析后显式执行
+/// （`json_depth_exceeds`，显式栈迭代、不递归）。
 /// 与写入侧的**不对称**是已知限制：`to_rhop_bytes` 走迭代序列化、深度只受内存限制，
 /// 而读入受此上限约束。超过该深度的 payload 属 out-of-contract（应拆层或改为外部引用）。
 pub const MAX_ENVELOPE_NESTING_DEPTH : Int32 = 1000
@@ -216,12 +220,15 @@ pub fn Envelope::from_rhop_bytes(raw : Bytes) -> Result[Envelope, String] {
   let text = @utf8.decode(raw) catch {
     _ => return Err("envelope JSON 解析失败: 非法 UTF-8 字节")
   }
-  let parsed = @json.parse(
-    text,
-    preserve_number_repr=true,
-    max_nesting_depth=MAX_ENVELOPE_NESTING_DEPTH,
-  ) catch {
+  // 1.0rc 起核心弃用 max_nesting_depth（#3028）且不再拒绝超深输入，
+  // 故深度上限由本模块显式执行（见 json_depth_exceeds）。
+  let parsed = @json.parse(text, preserve_number_repr=true) catch {
     err => return Err("envelope JSON 解析失败: \{err.to_string()}")
+  }
+  if json_depth_exceeds(parsed, MAX_ENVELOPE_NESTING_DEPTH) {
+    return Err(
+      "envelope JSON 解析失败: 嵌套深度超过 MAX_ENVELOPE_NESTING_DEPTH=\{MAX_ENVELOPE_NESTING_DEPTH}（已知不对称：写侧不受限）",
+    )
   }
   let fields = match parsed {
     Object(members) => members
@@ -249,6 +256,48 @@ pub fn Envelope::from_rhop_bytes(raw : Bytes) -> Result[Envelope, String] {
   Ok(parse_envelope_fields(fields)) catch {
     EnvelopeError(msg) => Err(msg)
   }
+}
+
+///|
+/// 判断 JSON 值的容器嵌套深度是否超过 `limit`（对象/数组各计一层、从根起算；
+/// 命中即返回，不全量遍历）。口径与旧核心 `@json.parse` 的 `max_nesting_depth`
+/// 一致：`limit` 层容器可读，`limit+1` 层被拒。
+///
+/// 显式栈迭代而非递归：1.0rc 核心解析侧已改迭代实现（深度不再被拒、可解析
+/// 任意深度的输入），但数千层的树若递归遍历会在 native 溢出调用栈，故同样显式避免。
+// 1.0rc：函数不再允许 `priv`（私有可见性仅限类型），包内助手与同文件
+// assemble / parse_envelope_fields 一致，用无关键字的包级可见性。
+fn json_depth_exceeds(root : Json, limit : Int32) -> Bool {
+  let stack : Array[(Json, Int32)] = [(root, 0)]
+  for ; !stack.is_empty() {
+    match stack.pop() {
+      None => break
+      Some((current, container_depth)) => {
+        match current {
+          Object(members) => {
+            let depth = container_depth + 1
+            if depth > limit {
+              return true
+            }
+            for _, child in members {
+              stack.push((child, depth))
+            }
+          }
+          Array(items) => {
+            let depth = container_depth + 1
+            if depth > limit {
+              return true
+            }
+            for child in items {
+              stack.push((child, depth))
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  false
 }
 
 ///|
