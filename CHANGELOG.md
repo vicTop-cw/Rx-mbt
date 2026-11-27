@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-27
+
+### Fixed（T0r166 审计轮清欠）
+
+- **BUG-5 (high, breaking)**：`rhop/cipher_gcm.mbt` 短 key/iv 越界 panic——`gcm_seal` 改 `Result[(Bytes,Bytes),String]`（key32=32B/iv12=12B 入参校验），`gcm_open` 补 key32 长度校验（短 key → None）。下游 mcp-watcher 需适配。
+- **BUG-8 (low)**：`rhop/relay.mbt` 子进程中转 PUT 加 8MB body 上限（超限 413）；token 为空时强制回环 127.0.0.1 监听。
+- **BUG-9 (low)**：`cmd/watch_server` / `cmd/watch_file_server` flag 缺值友好报错，不再 runtime 崩溃。
+- **O-2**：git origin URL 剥除内嵌 token（旧 token 吊销需在 AtomGit 侧完成）。
+
 ## [0.4.8] - 2026-11-26
 
 ### Added

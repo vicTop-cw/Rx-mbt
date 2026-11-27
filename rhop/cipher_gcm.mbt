@@ -437,17 +437,38 @@ pub fn gcm_tag(w : Array[Int], j0 : Array[Int], ciphertext : Bytes) -> Bytes {
 ///|
 /// AES-256-GCM 加密（无 AAD）：返回 (密文, 16B tag)。
 /// 强验证入口：NIST SP 800-38D 向量（见 gcm_native_test.mbt）。
-pub fn gcm_seal(key32 : Bytes, iv12 : Bytes, pt : Bytes) -> (Bytes, Bytes) {
+///|
+/// AES-256-GCM 加密（无 AAD）。
+///
+/// BUG-5（0.5.0 breaking）：key32 必须 32B、iv12 必须 12B——短输入旧实现会
+/// 在 key expand/j0 构造处数组越界 panic（native FFI 路径）。现改为入参校验，
+/// 不合契约返回 `Err`，绝不带短参数进低层。
+pub fn gcm_seal(
+  key32 : Bytes,
+  iv12 : Bytes,
+  pt : Bytes,
+) -> Result[(Bytes, Bytes), String] {
+  if key32.length() != 32 {
+    return Err("gcm_seal: key32 必须 32 字节（AES-256），实得 \{key32.length()}")
+  }
+  if iv12.length() != 12 {
+    return Err("gcm_seal: iv12 必须 12 字节（GCM 标准 IV），实得 \{iv12.length()}")
+  }
   let w = aes256_key_expand(key32)
   let j0 = make_j0(iv12)
   let ct = gcm_ctr(w, j0, pt)
   let tag = gcm_tag(w, j0, ct)
-  (ct, tag)
+  Ok((ct, tag))
 }
 
 ///|
 /// AES-256-GCM 解密（无 AAD）：tag 校验失败 / 参数畸形 → None。
+///
+/// BUG-5：补 key32 长度校验（短 key 旧实现越界 panic）。
 pub fn gcm_open(key32 : Bytes, iv12 : Bytes, ct : Bytes, tag : Bytes) -> Bytes? {
+  if key32.length() != 32 {
+    return None
+  }
   if iv12.length() != 12 || tag.length() != 16 {
     return None
   }
@@ -551,7 +572,11 @@ fn b64_or_none(s : String) -> Bytes? {
 pub impl RhopCipher for RhopCipherAesGcmNative with fn encrypt(self, plain) {
   let key = self.derived_key32()
   let iv = random_iv()
-  let (ct, tag) = gcm_seal(key, iv, @utf8.encode(plain))
+  let (ct, tag) = match gcm_seal(key, iv, @utf8.encode(plain)) {
+    Ok(pair) => pair
+    // 不可达：derived_key32 恒 32B、random_iv 恒 12B，契约校验不可能失败
+    Err(e) => abort("gcm_seal impossible error: \{e}")
+  }
   @base64.encode(iv) + ":" + @base64.encode(tag) + ":" + @base64.encode(ct)
 }
 

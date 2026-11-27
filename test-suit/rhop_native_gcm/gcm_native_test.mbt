@@ -298,7 +298,10 @@ test "KAT GCM：零密钥空明文 tag（NIST SP 800-38D TC6，node:crypto 复�
   let key = Bytes::make(32, b'\x00')
   let iv = Bytes::make(12, b'\x00')
   let pt = Bytes::make(0, b'\x00')
-  let (ct, tag) = @rp.gcm_seal(key, iv, pt)
+  let (ct, tag) = match @rp.gcm_seal(key, iv, pt) {
+    Ok(pair) => pair
+    Err(e) => fail("gcm_seal 合法参数不应报错: \{e}")
+  }
   assert_eq(ct.length(), 0)
   assert_eq(bytes_hex(tag), "530f8afbc74536b9a963b4f1c4cb738b")
   // 解密方向同样走通
@@ -319,11 +322,17 @@ test "KAT GCM：16B 零明文双密钥向量 + 篡改 tag 拒绝（node:crypto v
       let pt = Bytes::make(16, b'\x00')
       let iv1 = Bytes::make(12, b'\x00')
       // 向量 1：key = 000102..1f，IV = 0^12
-      let (ct1, tag1) = @rp.gcm_seal(k1, iv1, pt)
+      let (ct1, tag1) = match @rp.gcm_seal(k1, iv1, pt) {
+        Ok(pair) => pair
+        Err(e) => fail("gcm_seal 合法参数不应报错: \{e}")
+      }
       assert_eq(bytes_hex(ct1), "0ebcb5deb52c83bd08a8a935182c9199")
       assert_eq(bytes_hex(tag1), "3862642986c953e87b3ce99b0decdf34")
       // 向量 2：key = feff2d..63，IV = cafebabe...（24 hex = 12B）
-      let (ct2, tag2) = @rp.gcm_seal(k2, iv2, pt)
+      let (ct2, tag2) = match @rp.gcm_seal(k2, iv2, pt) {
+        Ok(pair) => pair
+        Err(e) => fail("gcm_seal 合法参数不应报错: \{e}")
+      }
       assert_eq(bytes_hex(ct2), "93cf5e77bc85157e2752bd99860426c7")
       assert_eq(bytes_hex(tag2), "f6071b64d06e18c4502eb3dc553fa890")
       // 解密方向还原

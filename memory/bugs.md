@@ -177,7 +177,7 @@ rhop_native `seen_key` 弃 replace 改 `normalize_path`，与 js 侧同口径。
 **注**：`test-suit/_q3only/` 被 .gitignore:71 刻意排除（本地诊断区，git ls-files 为空），
 k4 修复仅存本地工作树、不入库；远端克隆不含该目录，native 全量门以本地跑数为准。
 
-## BUG-5 [2026-11-25T00:00:00Z] [high] OPEN
+## BUG-5 [2026-11-25T00:00:00Z] [high] FIXED
 - summary: `rhop/cipher_gcm.mbt` 的 native FFI 路径在短 key / 短 iv 输入下越界 panic（内存安全 + 可用性）
 - detail:
 
@@ -320,7 +320,7 @@ MoonBit 侧解码零变更。
 全绿）。修法：倍增从非零基数（64）起步；`monitor/fs_native_stubs.c` 同型
 `jbuf_reserve` 同补防御。第 3 次门禁四步全绿（native 680/680）。
 
-## BUG-8 [2026-11-26T00:00:00Z] [low] OPEN
+## BUG-8 [2026-11-26T00:00:00Z] [low] FIXED
 - summary: `rhop/relay.mbt` /pkg PUT 无 body 上限 + token=None 时零鉴权（MVP 设计；默认 host 127.0.0.1 回环，参考实现 vools 同语义）
 - detail:
   配置将监听地址设为回环外且 token=None 时，任意客户端可无限写入内存 Map
@@ -329,7 +329,7 @@ MoonBit 侧解码零变更。
   token 非 None 或文档化该约束。本轮不修（MVP 语义 + 需产品决策是否拒收）。
 - reported_by: workbuddy（FIST-Mbt T0r166 源码审计轨）
 
-## BUG-9 [2026-11-26T00:00:00Z] [low] OPEN
+## BUG-9 [2026-11-26T00:00:00Z] [low] FIXED
 - summary: `cmd/watch_server/main.mbt` / `cmd/watch_file_server/main.mbt` flag 为末参时 `args[i+1]` 越界 → runtime error（index out of range）
 - detail:
   CLI flag 缺值（flag 为最后一个参数）时 `args[i+1]` 下标越界 → 进程以
@@ -337,3 +337,12 @@ MoonBit 侧解码零变更。
   影响低。修法方向：越界检查 + usage 报错。本轮不修（测试工具，门禁流程内
   无回归锚）。
 - reported_by: workbuddy（FIST-Mbt T0r166 源码审计轨）
+
+---
+
+## 修复记录（2026-11-27 · T0r171 后置清欠 · owner 指令「bug 问题和隐患你去修复」）
+
+- **BUG-5 FIXED**：`gcm_seal` 改 `Result[(Bytes,Bytes),String]`（key32=32B/iv12=12B 入参校验，短参返回 Err 不再越界 panic）；`gcm_open` 补 key32=32B 校验（短 key → None）。semver breaking（0.5.0），4 处测试调用方已适配。
+- **BUG-8 FIXED**：relay PUT 加 8MB body 上限（超限 413 + 断连）；token 为空时强制回环 127.0.0.1 监听（零鉴权面不得出回环）。
+- **BUG-9 FIXED**：watch_server / watch_file_server 参数解析补缺值友好报错（「参数错误：<flag> 缺少值」），不再 runtime 崩溃。
+- **O-2 处置**：origin URL 已重写为无凭据形态（https://atomgit.com/VictorTop_atomcode-apps/rxmbt.git）；旧 token 吊销需在 AtomGit 侧完成。
