@@ -1205,8 +1205,9 @@ pub fn SqliteTaskStore::apply_task(
 ///|
 /// native：句柄登记表（id → Database）。
 #cfg(target="native")
-let ts_db_registry : @ref.Ref[Map[Int64, @sqlite.Database]] =
-  @ref.Ref(Map([], capacity=0))
+let ts_db_registry : @ref.Ref[Map[Int64, @sqlite.Database]] = @ref.Ref(
+  Map([], capacity=0),
+)
 
 ///|
 /// native：id 序号（从 1 开始；0 为「未打开」哨兵）。
@@ -1236,9 +1237,7 @@ fn ts_db_get(id : Int64) -> Result[@sqlite.Database, String] {
 #cfg(target="native")
 fn ts_params(params_json : String) -> Array[@sqlite.SqlValue] {
   let out : Array[@sqlite.SqlValue] = []
-  let parsed = @json.parse(params_json) catch {
-    _ => return out
-  }
+  let parsed = @json.parse(params_json) catch { _ => return out }
   match parsed {
     Array(items) =>
       for item in items {
@@ -1371,8 +1370,7 @@ fn sqlite_open(
 ) -> Int64 {
   match @sqlite.Database::open(path) {
     None => {
-      ts_last_error.val =
-        "打开 native 数据库失败 \{path}（父目录不存在或无权限）"
+      ts_last_error.val = "打开 native 数据库失败 \{path}（父目录不存在或无权限）"
       -1L
     }
     Some(db) => {
@@ -1427,7 +1425,8 @@ fn sqlite_exec(id : Int64, sql : String) -> Bool {
         ts_last_error.val = ""
         true
       } else {
-        ts_last_error.val = "SQL 执行失败: " + @utf8.decode_lossy(db.errmsg())
+        ts_last_error.val = "SQL 执行失败: " +
+          @utf8.decode_lossy(db.errmsg())
         false
       }
   }
@@ -1459,34 +1458,33 @@ fn sqlite_run(id : Int64, sql : String, params_json : String) -> String {
     Ok(db) =>
       match db.prepare(sql) {
         None => {
-          ts_last_error.val = "prepare 失败: " + @utf8.decode_lossy(db.errmsg())
+          ts_last_error.val = "prepare 失败: " +
+            @utf8.decode_lossy(db.errmsg())
           ""
         }
         Some(s) =>
           if !s.bind_all(ts_params(params_json)) {
             s.finalize()
-            ts_last_error.val =
-              "参数绑定失败: " + @utf8.decode_lossy(db.errmsg())
+            ts_last_error.val = "参数绑定失败: " +
+              @utf8.decode_lossy(db.errmsg())
+            ""
+            // 写语句成功 = SQLITE_DONE（execute 已含 DONE 判据），失败时 errcode 留原始错误码
+          } else if !s.execute() {
+            s.finalize()
+            ts_last_error.val = "SQL 执行失败: " +
+              @utf8.decode_lossy(db.errmsg())
             ""
           } else {
-            // 写语句成功 = SQLITE_DONE（execute 已含 DONE 判据），失败时 errcode 留原始错误码
-            if !s.execute() {
-              s.finalize()
-              ts_last_error.val =
-                "SQL 执行失败: " + @utf8.decode_lossy(db.errmsg())
-              ""
-            } else {
-              let changes = db.changes()
-              let last_id = db.last_insert_rowid()
-              s.finalize()
-              ts_last_error.val = ""
-              Json::stringify(
-                Json::object({
-                  "changes": Json::number(changes.to_double()),
-                  "lastInsertRowid": Json::number(last_id.to_double()),
-                }),
-              )
-            }
+            let changes = db.changes()
+            let last_id = db.last_insert_rowid()
+            s.finalize()
+            ts_last_error.val = ""
+            Json::stringify(
+              Json::object({
+                "changes": Json::number(changes.to_double()),
+                "lastInsertRowid": Json::number(last_id.to_double()),
+              }),
+            )
           }
       }
   }
@@ -1518,14 +1516,15 @@ fn sqlite_all(id : Int64, sql : String, params_json : String) -> String {
     Ok(db) =>
       match db.prepare(sql) {
         None => {
-          ts_last_error.val = "prepare 失败: " + @utf8.decode_lossy(db.errmsg())
+          ts_last_error.val = "prepare 失败: " +
+            @utf8.decode_lossy(db.errmsg())
           ""
         }
         Some(s) =>
           if !s.bind_all(ts_params(params_json)) {
             s.finalize()
-            ts_last_error.val =
-              "参数绑定失败: " + @utf8.decode_lossy(db.errmsg())
+            ts_last_error.val = "参数绑定失败: " +
+              @utf8.decode_lossy(db.errmsg())
             ""
           } else {
             match ts_rows_of(db, s) {
@@ -1571,34 +1570,31 @@ fn sqlite_get(id : Int64, sql : String, params_json : String) -> String {
     Ok(db) =>
       match db.prepare(sql) {
         None => {
-          ts_last_error.val = "prepare 失败: " + @utf8.decode_lossy(db.errmsg())
+          ts_last_error.val = "prepare 失败: " +
+            @utf8.decode_lossy(db.errmsg())
           ""
         }
         Some(s) =>
           if !s.bind_all(ts_params(params_json)) {
             s.finalize()
-            ts_last_error.val =
-              "参数绑定失败: " + @utf8.decode_lossy(db.errmsg())
+            ts_last_error.val = "参数绑定失败: " +
+              @utf8.decode_lossy(db.errmsg())
+            ""
+          } else if s.step() {
+            let row = ts_row_of(s)
+            s.finalize()
+            ts_last_error.val = ""
+            Json::stringify(row)
+            // 无行正常结束 = SQLITE_DONE
+          } else if db.errcode() != @sqlite.SQLITE_DONE {
+            s.finalize()
+            ts_last_error.val = "查询执行失败: " +
+              @utf8.decode_lossy(db.errmsg())
             ""
           } else {
-            if s.step() {
-              let row = ts_row_of(s)
-              s.finalize()
-              ts_last_error.val = ""
-              Json::stringify(row)
-            } else {
-              // 无行正常结束 = SQLITE_DONE
-              if db.errcode() != @sqlite.SQLITE_DONE {
-                s.finalize()
-                ts_last_error.val =
-                  "查询执行失败: " + @utf8.decode_lossy(db.errmsg())
-                ""
-              } else {
-                s.finalize()
-                ts_last_error.val = ""
-                ""
-              }
-            }
+            s.finalize()
+            ts_last_error.val = ""
+            ""
           }
       }
   }

@@ -35,6 +35,8 @@ static volatile int g_head = 0;   // 写位置（后台线程）
 static volatile int g_tail = 0;   // 读位置（MoonBit 侧）
 
 static CRITICAL_SECTION g_cs;
+static int g_cs_ready = 0;              // CS 只初始化一次（reload 复用，避免二次 Init/Delete 崩溃）
+static HANDLE g_data_event = NULL;      // 有新事件时置位：供 MoonBit 侧阻塞等待，免空转轮询
 static HANDLE g_stop_event = NULL;
 static HANDLE g_started_event = NULL;   // 线程完成目录句柄打开后置位
 static HANDLE g_thread = NULL;
@@ -63,6 +65,8 @@ static void buf_push(uint8_t kind, const char *path, uint32_t path_len) {
   g_buf[g_head].path[len] = '\0';
   g_head = next;
   LeaveCriticalSection(&g_cs);
+  // 唤醒阻塞在 moonbit_watch_wait 的拉取方（auto-reset，多事件合并为一次唤醒）
+  if (g_data_event) SetEvent(g_data_event);
 }
 
 // ---------------------------------------------------------------------------
@@ -199,9 +203,14 @@ static DWORD WINAPI watch_thread(LPVOID arg) {
 /// path：UTF-8 目录路径；recursive：是否递归子目录。
 MOONBIT_FFI_EXPORT
 void moonbit_watch_start(moonbit_bytes_t path, int32_t recursive) {
-  InitializeCriticalSection(&g_cs);
+  if (!g_cs_ready) {
+    InitializeCriticalSection(&g_cs);
+    g_cs_ready = 1;
+  }
+  EnterCriticalSection(&g_cs);
   g_head = 0;
   g_tail = 0;
+  LeaveCriticalSection(&g_cs);
 
   int path_len = Moonbit_array_length(path);
   if (!path || path_len <= 0 || path_len >= WATCH_PATH_MAX) {
@@ -213,6 +222,12 @@ void moonbit_watch_start(moonbit_bytes_t path, int32_t recursive) {
 
   g_started_event = CreateEvent(NULL, TRUE, FALSE, NULL);
   if (!g_started_event) return;
+
+  if (g_data_event) {
+    CloseHandle(g_data_event);
+    g_data_event = NULL;
+  }
+  g_data_event = CreateEvent(NULL, FALSE, FALSE, NULL);   // auto-reset：一次唤醒对应一轮拉取
 
   g_stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
   if (!g_stop_event) {
@@ -262,6 +277,32 @@ int32_t moonbit_watch_poll(moonbit_bytes_t out, int32_t out_cap) {
 }
 
 ///|
+/// 阻塞等待新事件（CPU 归零，替代 MoonBit 侧 sleep 空转）。
+/// 返回 1 表示缓冲已有事件或被唤醒；返回 0 表示超时无人打扰。
+MOONBIT_FFI_EXPORT
+int32_t moonbit_watch_wait(int32_t timeout_ms) {
+  if (!g_cs_ready) return 0;
+  int has = 0;
+  EnterCriticalSection(&g_cs);
+  has = (g_tail != g_head);
+  LeaveCriticalSection(&g_cs);
+  if (has) return 1;
+  if (!g_data_event) {
+    if (timeout_ms > 0) Sleep((DWORD)timeout_ms);
+    return 0;
+  }
+  DWORD wait_ms = (timeout_ms < 0) ? 0 : (DWORD)timeout_ms;
+  return (WaitForSingleObject(g_data_event, wait_ms) == WAIT_OBJECT_0) ? 1 : 0;
+}
+
+///|
+/// 单调毫秒时钟（GetTickCount64）：用于去抖到期的真实时间基准。
+MOONBIT_FFI_EXPORT
+int64_t moonbit_watch_now_ms(void) {
+  return (int64_t)GetTickCount64();
+}
+
+///|
 /// 停止监控（置停止事件、等线程退出、清理句柄）。
 MOONBIT_FFI_EXPORT
 void moonbit_watch_stop() {
@@ -279,7 +320,15 @@ void moonbit_watch_stop() {
     CloseHandle(g_started_event);
     g_started_event = NULL;
   }
-  DeleteCriticalSection(&g_cs);
+  if (g_data_event) {
+    SetEvent(g_data_event);   // 唤醒可能阻塞中的拉取方，避免其卡死
+    CloseHandle(g_data_event);
+    g_data_event = NULL;
+  }
+  // 注意：CRITICAL_SECTION 不再 Delete（g_cs_ready 保持），
+  // 避免 reload 后重建监控时二次 Init/Delete 造成 use-after-delete 崩溃。
+  EnterCriticalSection(&g_cs);
   g_head = 0;
   g_tail = 0;
+  LeaveCriticalSection(&g_cs);
 }

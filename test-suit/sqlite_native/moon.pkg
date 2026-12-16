@@ -8,9 +8,7 @@ import {
 }
 
 options(
-  targets: {
-    "sqlite_native_test.mbt": [ "native" ],
-  },
+  targets: { "sqlite_native_test.mbt": [ "native" ] },
   // 本包 native 测试二进制链接 rhop/rhop_task（native 轨走 @sqlite C FFI）
   link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

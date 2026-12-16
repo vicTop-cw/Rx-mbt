@@ -8,9 +8,7 @@ import {
 }
 
 options(
-  targets: {
-    "gcm_native_test.mbt": [ "native" ],
-  },
+  targets: { "gcm_native_test.mbt": [ "native" ] },
   // native 测试二进制链接 rhop（native 轨走 @sqlite C FFI）：带 vendor 导入库
   link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

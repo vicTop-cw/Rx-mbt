@@ -160,4 +160,7 @@ async test "fs_list_rhop: 特殊字符文件名回环（BUG-6②③ 回归：旧
     Err(_) => ()
   }
   let _ = fs_remove(tmp_dir + "/" + q_name)
+  // 清理占位文件：旧实现漏删 `.dummy`，使临时目录连同占位文件长期残留在工作区
+  // （git 状态里表现为未跟踪的 rhop_list_test/）。目录本身留空即可（git 不跟踪空目录）。
+  let _ = fs_remove(tmp_dir + "/.dummy")
 }

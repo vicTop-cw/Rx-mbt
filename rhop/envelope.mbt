@@ -269,10 +269,10 @@ pub fn Envelope::from_rhop_bytes(raw : Bytes) -> Result[Envelope, String] {
 // assemble / parse_envelope_fields 一致，用无关键字的包级可见性。
 fn json_depth_exceeds(root : Json, limit : Int32) -> Bool {
   let stack : Array[(Json, Int32)] = [(root, 0)]
-  for ; !stack.is_empty() {
+  for ; !stack.is_empty(); {
     match stack.pop() {
       None => break
-      Some((current, container_depth)) => {
+      Some((current, container_depth)) =>
         match current {
           Object(members) => {
             let depth = container_depth + 1
@@ -294,7 +294,6 @@ fn json_depth_exceeds(root : Json, limit : Int32) -> Bool {
           }
           _ => ()
         }
-      }
     }
   }
   false

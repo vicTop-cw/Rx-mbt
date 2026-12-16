@@ -3,7 +3,7 @@
 // 预期输出末行：PROBE OK
 import {
   "vicTop-cw/RX-MBT/sqlite" @sql,
-  "moonbitlang/core/encoding/utf8" @utf8,
+  "moonbitlang/core/encoding/utf8",
 }
 
 pkgtype(kind: "executable")

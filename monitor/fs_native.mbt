@@ -152,12 +152,8 @@ fn fs_remove_impl(path : String) -> Result[Unit, FsError] {
 
 ///|
 #cfg(target="js")
-extern "js" fn js_fs_op(
-  op : String,
-  path : String,
-  content : String,
-) -> Bool =
-  #| (op, path, content) => { try { const fs = process.getBuiltinModule("node:fs"); if (op === "exists") { return fs.existsSync(path); } if (op === "read") { globalThis.__rxmbt_fs_out = fs.readFileSync(path, "utf8"); return true; } if (op === "write") { const tmp = path + ".fswrite.tmp"; fs.writeFileSync(tmp, content); fs.renameSync(tmp, path); return true; } if (op === "list") { globalThis.__rxmbt_fs_out = JSON.stringify(fs.readdirSync(path, { recursive: true })); return true; } if (op === "remove") { fs.rmSync(path, { recursive: true }); return true; } return false; } catch (e) { globalThis.__rxmbt_fs_err = String(e && e.message || e); return false; } }
+extern "js" fn js_fs_op(op : String, path : String, content : String) -> Bool =
+  #| (op, path, content) => { try { const fs = process.getBuiltinModule("node:fs"); if (op === "exists") { return fs.existsSync(path); } if (op === "read") { globalThis.__rxmbt_fs_out = fs.readFileSync(path, "utf8"); return true; } if (op === "write") { const tmp = path + ".fswrite.tmp"; const nodePath = process.getBuiltinModule("node:path"); fs.mkdirSync(nodePath.dirname(tmp), { recursive: true }); fs.writeFileSync(tmp, content); fs.renameSync(tmp, path); return true; } if (op === "list") { globalThis.__rxmbt_fs_out = JSON.stringify(fs.readdirSync(path, { withFileTypes: true }).filter((d) => d.isFile() && d.name.endsWith(".rhop") && !d.name.endsWith(".rhop.tmp")).map((d) => d.name)); return true; } if (op === "remove") { fs.rmSync(path, { recursive: true }); return true; } return false; } catch (e) { globalThis.__rxmbt_fs_err = String(e && e.message || e); return false; } }
 
 ///|
 #cfg(target="js")
@@ -204,9 +200,7 @@ fn fs_list_rhop_impl(dir : String) -> Result[Array[String], FsError] {
   if !js_fs_op("list", dir, "") {
     return Err(FsError::Io)
   }
-  let parsed = @json.parse(js_fs_out()) catch {
-    _ => return Err(FsError::Io)
-  }
+  let parsed = @json.parse(js_fs_out()) catch { _ => return Err(FsError::Io) }
   let out : Array[String] = []
   match parsed {
     @json.Array(items) =>
@@ -229,7 +223,7 @@ fn fs_stat_impl(path : String) -> Result[FileStat, FsError] {
   if mtime_ns < 0L || size < 0L {
     return Err(FsError::NotFound)
   }
-  Ok(FileStat::{ mtime_ns, size })
+  Ok(FileStat::{ mtime_ns, size, })
 }
 
 ///|

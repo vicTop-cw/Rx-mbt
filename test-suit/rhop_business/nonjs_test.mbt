@@ -18,10 +18,9 @@
 test "nonjs: MirrorDB::open 返回可诊断 Err（不假装建库成功）" {
   match @rp.MirrorDB::open("nope.db") {
     Ok(_) => abort("wasm 目标不应能建 sqlite 库")
-    Err(e) => {
+    Err(e) =>
       // P2 接线改过文案（native 不再报此 Err）；wasm 侧只断言「可诊断 + 说清原因」
       assert_true(e.contains("SQLite"))
-    }
   }
   // open_temp 同样不可用（临时工作区仍是 js 专属）
   match @rp.MirrorDB::open_temp() {

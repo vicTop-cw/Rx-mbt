@@ -7,7 +7,7 @@ import {
   "moonbitlang/core/debug",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/bytes",
-  "vicTop-cw/RX-MBT/sqlite" @sqlite,
+  "vicTop-cw/RX-MBT/sqlite",
 }
 
 options(

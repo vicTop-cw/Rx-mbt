@@ -21,7 +21,9 @@ let kat_password : String = "rx-mbt-gcm-native-cross-test"
 
 ///|
 /// 全文件共享同一密码臂实例：PBKDF2 只派生一次（≈1–2 s），避免每例重派生
-let kat_cipher : @rp.RhopCipherAesGcmNative = @rp.RhopCipherAesGcmNative::new(kat_password)
+let kat_cipher : @rp.RhopCipherAesGcmNative = @rp.RhopCipherAesGcmNative::new(
+  kat_password,
+)
 
 // ---------------------------------------------------------------------------
 // 助手（fail 不可用于非 test 函数：一律返回 Option）
@@ -31,9 +33,7 @@ let kat_cipher : @rp.RhopCipherAesGcmNative = @rp.RhopCipherAesGcmNative::new(ka
 /// fixture 路径探测（moon test 二进制的 cwd 不固定：仓库根 / 包目录两种口径）
 fn fixture_path() -> String? {
   let cands : Array[String] = [
-    "fixtures/gcm_kat.json",
-    "test-suit/rhop_native_gcm/fixtures/gcm_kat.json",
-    "../rhop_native_gcm/fixtures/gcm_kat.json",
+    "fixtures/gcm_kat.json", "test-suit/rhop_native_gcm/fixtures/gcm_kat.json", "../rhop_native_gcm/fixtures/gcm_kat.json",
     "../../test-suit/rhop_native_gcm/fixtures/gcm_kat.json",
   ]
   for p in cands {
@@ -54,9 +54,7 @@ fn load_kat() -> Json? {
       // 同理用 native 真实现 fs_read_text（mirror.mbt 版非 js 恒 Err）
       match @rp.fs_read_text(p) {
         Err(_) => None
-        Ok(text) => (Some(@json.parse(text)) catch {
-          _ => None
-        })
+        Ok(text) => Some(@json.parse(text)) catch { _ => None }
       }
   }
 }
@@ -69,9 +67,9 @@ fn kat_cases(doc : Json) -> Array[Json]? {
   }
 }
 
+///|
 let hex_digits : Array[String] = [
-  "0", "1", "2", "3", "4", "5", "6", "7",
-  "8", "9", "a", "b", "c", "d", "e", "f",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
 ]
 
 ///|
@@ -84,7 +82,8 @@ fn bytes_hex(b : Bytes) -> String {
   out
 }
 
-fn hex_val(c : Int) -> Int? {
+///|
+fn hex_val(c : Int32) -> Int32? {
   if c >= 48 && c <= 57 {
     Some(c - 48)
   } else if c >= 97 && c <= 102 {
@@ -103,9 +102,7 @@ fn hex_to_bytes(h : String) -> Bytes? {
   let fa : FixedArray[Byte] = FixedArray::make(n, b'\x00')
   for i in 0..<n {
     match (hex_val(hb[2 * i].to_int()), hex_val(hb[2 * i + 1].to_int())) {
-      (Some(hi), Some(lo)) => {
-        fa[i] = (hi * 16 + lo).to_byte()
-      }
+      (Some(hi), Some(lo)) => fa[i] = (hi * 16 + lo).to_byte()
       _ => return None
     }
   }
@@ -114,18 +111,16 @@ fn hex_to_bytes(h : String) -> Bytes? {
 
 ///|
 /// 篡改 base64 串第 idx 位（翻成另一个合法字母，保证解码字节必变）
-fn tamper_b64_char(s : String, idx : Int) -> String {
+fn tamper_b64_char(s : String, idx : Int32) -> String {
   let sb = @utf8.encode(s)
   let c = sb[idx].to_int()
-  let nc = if c == 0x41 {
-    "B"
-  } else {
-    "A"
-  }
+  let nc = if c == 0x41 { "B" } else { "A" }
   (match s.get_view(start=0, end=idx) {
     None => ""
     Some(pre) => pre.to_owned()
-  }) + nc + (match s.get_view(start=idx + 1) {
+  }) +
+  nc +
+  (match s.get_view(start=idx + 1) {
     None => ""
     Some(post) => post.to_owned()
   })
@@ -181,7 +176,10 @@ test "A2 KAT：js 轨 token 解密还原明文（ascii/utf8/empty/long 4 例）"
               _ => fail("case \{name} 缺 token")
             }
             match kat_cipher.decrypt(token) {
-              None => fail("case \{name}: js 轨 token 解密失败（AES-256-GCM 互操作断裂）")
+              None =>
+                fail(
+                  "case \{name}: js 轨 token 解密失败（AES-256-GCM 互操作断裂）",
+                )
               Some(back) => assert_eq(back, plain)
             }
             n = n + 1
@@ -212,7 +210,9 @@ test "A4 负例：错误密码 / 篡改 tag / 畸形 token 全部 None" {
               let tag0 = parts[1].to_owned()
               let ct0 = parts[2].to_owned()
               // 1) 错误密码（另一把派生密钥 → tag 必不匹配）
-              let wrong = @rp.RhopCipherAesGcmNative::new(kat_password + "-wrong")
+              let wrong = @rp.RhopCipherAesGcmNative::new(
+                kat_password + "-wrong",
+              )
               assert_eq(wrong.decrypt(token0), None)
               // 2) 篡改 tag（翻一个 base64 字符 → 解码字节变 → GCM 认证必失败）
               let tampered = iv0 + ":" + tamper_b64_char(tag0, 1) + ":" + ct0
@@ -224,9 +224,17 @@ test "A4 负例：错误密码 / 篡改 tag / 畸形 token 全部 None" {
               // 5) 坏 base64
               assert_eq(kat_cipher.decrypt("!!!!:!!!!:!!!!"), None)
               // 6) 坏 IV 长度：6 字节（8 个 'A' = 6 个零字节）
-              assert_eq(kat_cipher.decrypt("AAAAAAAA:" + tag0 + ":" + ct0), None)
+              assert_eq(
+                kat_cipher.decrypt("AAAAAAAA:" + tag0 + ":" + ct0),
+                None,
+              )
               // 7) 坏 IV 长度：16 字节（22 个 'A' + 补位 = 16 个零字节）
-              assert_eq(kat_cipher.decrypt("AAAAAAAAAAAAAAAAAAAAAA==:" + tag0 + ":" + ct0), None)
+              assert_eq(
+                kat_cipher.decrypt(
+                  "AAAAAAAAAAAAAAAAAAAAAA==:" + tag0 + ":" + ct0,
+                ),
+                None,
+              )
             }
             _ => fail("缺 token")
           }
@@ -281,10 +289,13 @@ test "A5 往返：native encrypt→decrypt + token 三段形态（3 种明文）
 
 ///|
 test "KAT FIPS-197 C.3：AES-256 单块加密向量" {
-  match (
-    hex_to_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
-    hex_to_bytes("00112233445566778899aabbccddeeff"),
-  ) {
+  match
+    (
+      hex_to_bytes(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      ),
+      hex_to_bytes("00112233445566778899aabbccddeeff"),
+    ) {
     (Some(key), Some(pt)) => {
       let ct = @rp.aes256_encrypt_block(key, pt)
       assert_eq(bytes_hex(ct), "8ea2b7ca516745bfeafc49904b496089")
@@ -313,11 +324,16 @@ test "KAT GCM：零密钥空明文 tag（NIST SP 800-38D TC6，node:crypto 复�
 
 ///|
 test "KAT GCM：16B 零明文双密钥向量 + 篡改 tag 拒绝（node:crypto v25.2.1 复验）" {
-  match (
-    hex_to_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
-    hex_to_bytes("feff2d4189147c58ef0d78ee084ef79150c1ac190b18a63943b04b2c1b75bd02"),
-    hex_to_bytes("cafebabefacedbaddecaf888"),
-  ) {
+  match
+    (
+      hex_to_bytes(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      ),
+      hex_to_bytes(
+        "feff2d4189147c58ef0d78ee084ef79150c1ac190b18a63943b04b2c1b75bd02",
+      ),
+      hex_to_bytes("cafebabefacedbaddecaf888"),
+    ) {
     (Some(k1), Some(k2), Some(iv2)) => {
       let pt = Bytes::make(16, b'\x00')
       let iv1 = Bytes::make(12, b'\x00')
@@ -359,5 +375,3 @@ test "KAT GCM：16B 零明文双密钥向量 + 篡改 tag 拒绝（node:crypto v
     _ => fail("KAT 向量 hex 非法")
   }
 }
-
-

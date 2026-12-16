@@ -1,6 +1,8 @@
 // sqlite 包 native 绑定的最小探针（P2 参考实现「入口包显式构建」的验证入口）。
 // 用法：moon run --target native probe_sqlite_run
 // 预期输出末行：PROBE OK
+
+///|
 fn main {
   let db = @sql.Database::open(":memory:")
   if db is None {
@@ -27,7 +29,10 @@ fn main {
     return
   }
   println(
-    "ID=" + s.column_int(0).to_string() + " NAME=" + @utf8.decode_lossy(s.column_text(1)),
+    "ID=" +
+    s.column_int(0).to_string() +
+    " NAME=" +
+    @utf8.decode_lossy(s.column_text(1)),
   )
   s.finalize()
   d.close()

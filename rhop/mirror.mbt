@@ -114,8 +114,9 @@ pub fn rhop_db_open(path : String) -> Result[Int32, String] {
 ///|
 /// native：句柄登记表（id → Database）。
 #cfg(target="native")
-let native_db_registry : @ref.Ref[Map[Int32, @sqlite.Database]] =
-  @ref.Ref(Map([], capacity=0))
+let native_db_registry : @ref.Ref[Map[Int32, @sqlite.Database]] = @ref.Ref(
+  Map([], capacity=0),
+)
 
 ///|
 /// native：句柄 id 序号（从 1 开始）。
@@ -190,9 +191,7 @@ fn rhop_db_open_impl(path : String) -> Result[Int32, String] {
 #cfg(any(target="wasm", target="wasm-gc"))
 fn rhop_db_open_impl(path : String) -> Result[Int32, String] {
   let _ = path
-  Err(
-    "MirrorDB 在当前目标不可用：wasm/wasm-gc 无内建 SQLite",
-  )
+  Err("MirrorDB 在当前目标不可用：wasm/wasm-gc 无内建 SQLite")
 }
 
 ///|
@@ -306,18 +305,20 @@ fn rhop_db_run_changes_impl(
         Some(s) =>
           if !s.bind_all(native_db_params(params)) {
             s.finalize()
-            Err("MirrorDB: 参数绑定失败: " + @utf8.decode_lossy(db.errmsg()))
-          } else {
+            Err(
+              "MirrorDB: 参数绑定失败: " + @utf8.decode_lossy(db.errmsg()),
+            )
             // 写语句成功 = SQLITE_DONE（execute 已含 DONE 判据），失败时 errcode 留原始错误码
-            if !s.execute() {
-              s.finalize()
-              Err("MirrorDB: SQL 执行失败: " + @utf8.decode_lossy(db.errmsg()))
-            } else {
-              let changes = db.changes()
-              let last_id = db.last_insert_rowid()
-              s.finalize()
-              Ok((changes, last_id))
-            }
+          } else if !s.execute() {
+            s.finalize()
+            Err(
+              "MirrorDB: SQL 执行失败: " + @utf8.decode_lossy(db.errmsg()),
+            )
+          } else {
+            let changes = db.changes()
+            let last_id = db.last_insert_rowid()
+            s.finalize()
+            Ok((changes, last_id))
           }
       }
   }
@@ -419,7 +420,9 @@ fn rhop_db_all_impl(
         Some(s) =>
           if !s.bind_all(native_db_params(params)) {
             s.finalize()
-            Err("MirrorDB: 参数绑定失败: " + @utf8.decode_lossy(db.errmsg()))
+            Err(
+              "MirrorDB: 参数绑定失败: " + @utf8.decode_lossy(db.errmsg()),
+            )
           } else {
             let col_count = s.column_count()
             let names : Array[String] = []
@@ -437,7 +440,10 @@ fn rhop_db_all_impl(
             // step 循环正常结束 = SQLITE_DONE（step 成功码是 DONE 而非 OK）
             if db.errcode() != @sqlite.SQLITE_DONE {
               s.finalize()
-              Err("MirrorDB: 查询执行失败: " + @utf8.decode_lossy(db.errmsg()))
+              Err(
+                "MirrorDB: 查询执行失败: " +
+                @utf8.decode_lossy(db.errmsg()),
+              )
             } else {
               s.finalize()
               Ok(out)

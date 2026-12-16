@@ -27,39 +27,45 @@
 /// AES S-box（FIPS-197）。由 `test-suit/rhop_native_gcm/gen_sbox.py` 重生成；
 /// 再跑该脚本必须保持三重验证全绿，否则不得改本表。
 let sbox_table : Array[Byte] = [
-  0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
-  0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
-  0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
-  0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
-  0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
-  0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
-  0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
-  0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
-  0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
-  0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
-  0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
-  0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
-  0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
-  0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
-  0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
-  0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+  0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7,
+  0xab, 0x76, 0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf,
+  0x9c, 0xa4, 0x72, 0xc0, 0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5,
+  0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15, 0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a,
+  0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75, 0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e,
+  0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84, 0x53, 0xd1, 0x00, 0xed,
+  0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf, 0xd0, 0xef,
+  0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+  0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff,
+  0xf3, 0xd2, 0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d,
+  0x64, 0x5d, 0x19, 0x73, 0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee,
+  0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb, 0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c,
+  0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79, 0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5,
+  0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08, 0xba, 0x78, 0x25, 0x2e,
+  0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a, 0x70, 0x3e,
+  0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+  0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55,
+  0x28, 0xdf, 0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f,
+  0xb0, 0x54, 0xbb, 0x16,
 ]
 
 ///|
 /// AES 密钥扩展轮常量（Rcon，下标 = 轮常量序号 0..14；AES-256 用到 1..14）。
 let rcon_table : Array[Byte] = [
-  0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c, 0xd8, 0xab, 0x4d,
+  0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c, 0xd8, 0xab,
+  0x4d,
 ]
 
 // ---------------------------------------------------------------------------
 // 字节级助手（一律在 Int32 0..255 域运算，同 digest.mbt 口径）
 // ---------------------------------------------------------------------------
 
-fn byte_of(b : Byte) -> Int {
+///|
+fn byte_of(b : Byte) -> Int32 {
   b.to_int()
 }
 
-fn sbox_val(v : Int) -> Int {
+///|
+fn sbox_val(v : Int32) -> Int32 {
   byte_of(sbox_table[v])
 }
 
@@ -67,7 +73,7 @@ fn sbox_val(v : Int) -> Int {
 /// GF(2^8) 乘 x（xtime）：高位置 1 则 (2a mod 256) ^ 0x1b。
 /// 注意：必须先把 2a 掩回 8 位再异或——否则结果带 bit8（256..511），
 /// 下游 sbox_table 索引越界读堆（2026-11-18 定位的崩溃根因）。
-fn xtime(a : Int) -> Int {
+fn xtime(a : Int32) -> Int32 {
   if a >= 0x80 {
     ((a << 1) & 0xFF) ^ 0x1B
   } else {
@@ -75,7 +81,8 @@ fn xtime(a : Int) -> Int {
   }
 }
 
-fn rcon(idx : Int) -> Int {
+///|
+fn rcon(idx : Int32) -> Int32 {
   byte_of(rcon_table[idx])
 }
 
@@ -86,8 +93,8 @@ fn rcon(idx : Int) -> Int {
 
 ///|
 /// AES-256 密钥扩展：32B key → 240B 轮密钥（15 轮 × 4 字 × 4 字节）。
-pub fn aes256_key_expand(key : Bytes) -> Array[Int] {
-  let w : Array[Int] = Array::make(240, 0)
+pub fn aes256_key_expand(key : Bytes) -> Array[Int32] {
+  let w : Array[Int32] = Array::make(240, 0)
   for i in 0..<32 {
     w[i] = byte_of(key[i])
   }
@@ -120,7 +127,8 @@ pub fn aes256_key_expand(key : Bytes) -> Array[Int] {
   w
 }
 
-fn add_round_key(s : Array[Int], w : Array[Int], round : Int) -> Unit {
+///|
+fn add_round_key(s : Array[Int32], w : Array[Int32], round : Int32) -> Unit {
   for c in 0..<4 {
     for r2 in 0..<4 {
       s[4 * c + r2] = s[4 * c + r2] ^ w[16 * round + 4 * c + r2]
@@ -128,13 +136,15 @@ fn add_round_key(s : Array[Int], w : Array[Int], round : Int) -> Unit {
   }
 }
 
-fn sub_bytes(s : Array[Int]) -> Unit {
+///|
+fn sub_bytes(s : Array[Int32]) -> Unit {
   for i in 0..<16 {
     s[i] = sbox_val(s[i])
   }
 }
 
-fn shift_rows(s : Array[Int]) -> Unit {
+///|
+fn shift_rows(s : Array[Int32]) -> Unit {
   // 行 r 左旋 r：new s[4c+r] = old s[4((c+r)%4)+r]
   let a = s[1]
   let b = s[5]
@@ -162,7 +172,8 @@ fn shift_rows(s : Array[Int]) -> Unit {
   s[15] = k
 }
 
-fn mix_columns(s : Array[Int]) -> Unit {
+///|
+fn mix_columns(s : Array[Int32]) -> Unit {
   for c in 0..<4 {
     let a0 = s[4 * c]
     let a1 = s[4 * c + 1]
@@ -175,12 +186,13 @@ fn mix_columns(s : Array[Int]) -> Unit {
     s[4 * c] = x0 ^ (x1 ^ a1) ^ a2 ^ a3
     s[4 * c + 1] = a0 ^ x1 ^ (x2 ^ a2) ^ a3
     s[4 * c + 2] = a0 ^ a1 ^ x2 ^ (x3 ^ a3)
-    s[4 * c + 3] = (x0 ^ a0) ^ a1 ^ a2 ^ x3
+    s[4 * c + 3] = x0 ^ a0 ^ a1 ^ a2 ^ x3
   }
 }
 
-pub fn aes256_block_enc(w : Array[Int], in16 : Bytes) -> Array[Int] {
-  let s : Array[Int] = []
+///|
+pub fn aes256_block_enc(w : Array[Int32], in16 : Bytes) -> Array[Int32] {
+  let s : Array[Int32] = []
   for i in 0..<16 {
     s.push(byte_of(in16[i]))
   }
@@ -215,11 +227,13 @@ pub fn aes256_encrypt_block(key32 : Bytes, block16 : Bytes) -> Bytes {
 // 128 位组 = 8×Int32（idx0 为最高字节，大端位序）
 // ---------------------------------------------------------------------------
 
-pub fn zero16() -> Array[Int] {
+///|
+pub fn zero16() -> Array[Int32] {
   [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 }
 
-pub fn arr16_to_bytes(a : Array[Int]) -> Bytes {
+///|
+pub fn arr16_to_bytes(a : Array[Int32]) -> Bytes {
   let fa : FixedArray[Byte] = FixedArray::make(16, b'\x00')
   for i in 0..<16 {
     fa[i] = a[i].to_byte()
@@ -229,8 +243,8 @@ pub fn arr16_to_bytes(a : Array[Int]) -> Bytes {
 
 ///|
 /// J0 = IV || 0x00000001（IV 恰 12B 的标准 GCM 情形）。
-pub fn make_j0(iv12 : Bytes) -> Array[Int] {
-  let j0 : Array[Int] = []
+pub fn make_j0(iv12 : Bytes) -> Array[Int32] {
+  let j0 : Array[Int32] = []
   for i in 0..<12 {
     j0.push(byte_of(iv12[i]))
   }
@@ -243,8 +257,8 @@ pub fn make_j0(iv12 : Bytes) -> Array[Int] {
 
 ///|
 /// inc32：计数器块末 32 位加 1（mod 2^32，字节序大端）。
-pub fn gcm_inc32(block : Array[Int]) -> Array[Int] {
-  let out : Array[Int] = []
+pub fn gcm_inc32(block : Array[Int32]) -> Array[Int32] {
+  let out : Array[Int32] = []
   for i in 0..<16 {
     out.push(block[i])
   }
@@ -280,7 +294,12 @@ pub fn gcm_inc32(block : Array[Int]) -> Array[Int] {
 // 如 ascii 用例最终步 byte13 bit0、utf8 链第 3 步 byte2 bit0；同代码对 NIST
 // 16B 向量却正确——纯值相关，输入校验无法规避）。标量形态无数组、无反向
 // 索引、无 in-place 改，只剩移位/异或。
-fn g128_mul_hilo(xh : UInt64, xl : UInt64, yh : UInt64, yl : UInt64) -> (UInt64, UInt64) {
+fn g128_mul_hilo(
+  xh : UInt64,
+  xl : UInt64,
+  yh : UInt64,
+  yl : UInt64,
+) -> (UInt64, UInt64) {
   let mut zh : UInt64 = 0UL
   let mut zl : UInt64 = 0UL
   let mut vh : UInt64 = xh
@@ -311,13 +330,13 @@ fn g128_mul_hilo(xh : UInt64, xl : UInt64, yh : UInt64, yl : UInt64) -> (UInt64,
 /// GF(2^128) 乘法（接口不变：16 字节 big-endian 数组进出）。
 /// 2026-11-19：半字从 Int（32 位）改为 UInt64——Int 截断 + 移位计数 mod 32
 /// 回绕，导致乘积呈 4 字节组重复模式（probe 实锤 S1 两半相同）。
-pub fn g128_mul(x : Array[Int], y : Array[Int]) -> Array[Int] {
+pub fn g128_mul(x : Array[Int32], y : Array[Int32]) -> Array[Int32] {
   let xh = bytes8_u64(x, 0)
   let xl = bytes8_u64(x, 8)
   let yh = bytes8_u64(y, 0)
   let yl = bytes8_u64(y, 8)
   let (zh, zl) = g128_mul_hilo(xh, xl, yh, yl)
-  let out : Array[Int] = []
+  let out : Array[Int32] = []
   for i in 0..<8 {
     out.push(((zh >> (8 * (7 - i))) & 0xFFUL).to_int())
   }
@@ -328,7 +347,7 @@ pub fn g128_mul(x : Array[Int], y : Array[Int]) -> Array[Int] {
 }
 
 ///|
-fn bytes8_u64(a : Array[Int], off : Int) -> UInt64 {
+fn bytes8_u64(a : Array[Int32], off : Int32) -> UInt64 {
   let mut v : UInt64 = 0UL
   for i in 0..<8 {
     v = (v << 8) | a[off + i].to_uint64()
@@ -338,8 +357,8 @@ fn bytes8_u64(a : Array[Int], off : Int) -> UInt64 {
 
 ///|
 /// GHASH：X_0 = 0，X_i = (X_{i-1} ⊕ block_i) · H（尾部不足 16B 补零）。
-pub fn ghash(h : Array[Int], data : Bytes) -> Array[Int] {
-  let mut x : Array[Int] = []
+pub fn ghash(h : Array[Int32], data : Bytes) -> Array[Int32] {
+  let mut x : Array[Int32] = []
   for i in 0..<16 {
     x.push(0)
   }
@@ -373,14 +392,10 @@ fn bytes_const_eq(a : Bytes, b : Bytes) -> Bool {
 
 ///|
 /// GCM-CTR：data（seal 传明文 / open 传密文）与密钥流异或，双向同一函数。
-pub fn gcm_ctr(w : Array[Int], j0 : Array[Int], data : Bytes) -> Bytes {
+pub fn gcm_ctr(w : Array[Int32], j0 : Array[Int32], data : Bytes) -> Bytes {
   let n = data.length()
   let buf : FixedArray[Byte] = FixedArray::make(n, b'\x00')
-  let nblocks = if n == 0 {
-    0
-  } else {
-    (n + 15) / 16
-  }
+  let nblocks = if n == 0 { 0 } else { (n + 15) / 16 }
   let mut counter = gcm_inc32(j0)
   for bi in 0..<nblocks {
     let ks = aes256_block_enc(w, arr16_to_bytes(counter))
@@ -398,7 +413,11 @@ pub fn gcm_ctr(w : Array[Int], j0 : Array[Int], data : Bytes) -> Bytes {
 ///|
 /// GCM tag（无 AAD，与 js 轨一致）：
 /// T = GHASH_H( ct||pad ‖ 0^64(len AAD) ‖ len(ct)*8 大端 64 ) ⊕ E_K(J0)。
-pub fn gcm_tag(w : Array[Int], j0 : Array[Int], ciphertext : Bytes) -> Bytes {
+pub fn gcm_tag(
+  w : Array[Int32],
+  j0 : Array[Int32],
+  ciphertext : Bytes,
+) -> Bytes {
   let h = aes256_block_enc(w, arr16_to_bytes(zero16()))
   let e_j0 = aes256_block_enc(w, arr16_to_bytes(j0))
   // len(AAD)*8 = 0（无 AAD）；GHASH 输入 = ct||pad ‖ 0^64 ‖ len(ct)*8 大端 64。
@@ -410,7 +429,7 @@ pub fn gcm_tag(w : Array[Int], j0 : Array[Int], ciphertext : Bytes) -> Bytes {
   // 多出 0x80，tag 与 node:crypto 系统性不符。改用 n 的移位链逐字节推导
   // （n*8 = n<<3；每字节末位 & 0xFF 屏蔽中间值），不再产生该标量。
   let n = ciphertext.length()
-  let lenblk : Array[Int] = []
+  let lenblk : Array[Int32] = []
   for i in 0..<11 {
     lenblk.push(0)
   }
@@ -422,12 +441,12 @@ pub fn gcm_tag(w : Array[Int], j0 : Array[Int], ciphertext : Bytes) -> Bytes {
   lenblk.push((n >> 13) & 0xFF)
   lenblk.push((n >> 5) & 0xFF)
   lenblk.push(((n & 0x1F) << 3) & 0xFF)
-  let m : Array[Int] = []
+  let m : Array[Int32] = []
   for i in 0..<16 {
     m.push(s1[i] ^ lenblk[i])
   }
   let s = g128_mul(m, h)
-  let tag_arr : Array[Int] = []
+  let tag_arr : Array[Int32] = []
   for i in 0..<16 {
     tag_arr.push(s[i] ^ e_j0[i])
   }
@@ -435,24 +454,26 @@ pub fn gcm_tag(w : Array[Int], j0 : Array[Int], ciphertext : Bytes) -> Bytes {
 }
 
 ///|
-/// AES-256-GCM 加密（无 AAD）：返回 (密文, 16B tag)。
-/// 强验证入口：NIST SP 800-38D 向量（见 gcm_native_test.mbt）。
-///|
 /// AES-256-GCM 加密（无 AAD）。
 ///
 /// BUG-5（0.5.0 breaking）：key32 必须 32B、iv12 必须 12B——短输入旧实现会
 /// 在 key expand/j0 构造处数组越界 panic（native FFI 路径）。现改为入参校验，
 /// 不合契约返回 `Err`，绝不带短参数进低层。
+/// 强验证入口：NIST SP 800-38D 向量（见 gcm_native_test.mbt）。
 pub fn gcm_seal(
   key32 : Bytes,
   iv12 : Bytes,
   pt : Bytes,
 ) -> Result[(Bytes, Bytes), String] {
   if key32.length() != 32 {
-    return Err("gcm_seal: key32 必须 32 字节（AES-256），实得 \{key32.length()}")
+    return Err(
+      "gcm_seal: key32 必须 32 字节（AES-256），实得 \{key32.length()}",
+    )
   }
   if iv12.length() != 12 {
-    return Err("gcm_seal: iv12 必须 12 字节（GCM 标准 IV），实得 \{iv12.length()}")
+    return Err(
+      "gcm_seal: iv12 必须 12 字节（GCM 标准 IV），实得 \{iv12.length()}",
+    )
   }
   let w = aes256_key_expand(key32)
   let j0 = make_j0(iv12)
@@ -491,7 +512,7 @@ fn chacha8_iv() -> Bytes {
   // 固定域分离种子（sha256 → 恰好 32B）：降级路径确定可复现、不静默失败；
   // 真实环境 @env.rand（native 走 moonbit_rt_get_random）几乎必然可用。
   let seed = sha256(@utf8.encode("rx-mbt-gcm-native-chacha8-fallback"))
-  let r = @random.Rand::chacha8(seed=seed)
+  let r = @random.Rand::chacha8(seed~)
   let a = r.int64()
   let b = r.int64()
   let fa : FixedArray[Byte] = FixedArray::make(12, b'\x00')
@@ -531,7 +552,7 @@ pub struct RhopCipherAesGcmNative {
 
 ///|
 pub fn RhopCipherAesGcmNative::new(password : String) -> Self {
-  { password, key32: Ref::Ref(None) }
+  { password, key32: Ref::Ref(None), }
 }
 
 ///|
@@ -544,7 +565,9 @@ pub impl RhopCipher for RhopCipherAesGcmNative with fn alg_name(self) {
 
 ///|
 /// 32B 派生密钥（惰性派生 + 缓存；测试 A3 用它对照 fixture key32_hex）。
-pub fn RhopCipherAesGcmNative::derived_key32(self : RhopCipherAesGcmNative) -> Bytes {
+pub fn RhopCipherAesGcmNative::derived_key32(
+  self : RhopCipherAesGcmNative,
+) -> Bytes {
   match self.key32.val {
     None => {
       let k = pbkdf2_hmac_sha256(
@@ -586,15 +609,16 @@ pub impl RhopCipher for RhopCipherAesGcmNative with fn decrypt(self, token) {
   if parts.length() != 3 {
     return None
   }
-  match (
-    b64_or_none(parts[0].to_owned()),
-    b64_or_none(parts[1].to_owned()),
-    b64_or_none(parts[2].to_owned()),
-  ) {
+  match
+    (
+      b64_or_none(parts[0].to_owned()),
+      b64_or_none(parts[1].to_owned()),
+      b64_or_none(parts[2].to_owned()),
+    ) {
     (Some(iv), Some(tag), Some(ct)) =>
       match gcm_open(self.derived_key32(), iv, ct, tag) {
         None => None
-        Some(pt) => (Some(@utf8.decode(pt)) catch { _ => None })
+        Some(pt) => Some(@utf8.decode(pt)) catch { _ => None }
       }
     _ => None
   }

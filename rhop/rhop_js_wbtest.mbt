@@ -48,7 +48,9 @@ test "rhop-js  RhopWatcher 事件侧：混合分隔符路径不重放已存在�
   let w = RhopWatcher::new(dir, crypto)
   w.skip_existing_files = true
   // 预置「订阅前已存在」的信封（真实信封：同一把 key 加密）
-  let payload = @json.parse("{\"seq\": 1}") catch { _ => fail("测试载荷解析失败") }
+  let payload = @json.parse("{\"seq\": 1}") catch {
+    _ => fail("测试载荷解析失败")
+  }
   let env = crypto.encrypt_json(payload)
   assert_true(env != "")
   let old_path = join_shared(dir, "old-1.rhop")
@@ -58,29 +60,27 @@ test "rhop-js  RhopWatcher 事件侧：混合分隔符路径不重放已存在�
   assert_eq(w.seen.val.length(), 1)
   // 事件分支：mkdtemp 在 Windows 产出反斜杠绝对路径，"+" 拼接得混合形态
   //（修复前事件路径正是这种形态 ⇒ seen 失配重放）
-  w.handle_event(
-    @monitor.WatchEvent::{
-      path: dir + "/old-1.rhop",
-      kind: @monitor.WatchKind::Modified,
-      timestamp: 1700000006000L,
-      raw: "rename",
-    },
-  )
+  w.handle_event(@monitor.WatchEvent::{
+    path: dir + "/old-1.rhop",
+    kind: @monitor.WatchKind::Modified,
+    timestamp: 1700000006000L,
+    raw: "rename",
+  })
   // 已存在项不被重放：seen 不增长、也不计坏文件
   assert_eq(w.seen.val.length(), 1)
   assert_eq(w.bad.val, 0)
   // 正向对照：新文件仍被处理并入账（归一化键）
-  let payload2 = @json.parse("{\"seq\": 2}") catch { _ => fail("测试载荷解析失败") }
+  let payload2 = @json.parse("{\"seq\": 2}") catch {
+    _ => fail("测试载荷解析失败")
+  }
   let env2 = crypto.encrypt_json(payload2)
   assert_true(ffi_wb_write(join_shared(dir, "new-1.rhop"), env2))
-  w.handle_event(
-    @monitor.WatchEvent::{
-      path: dir + "/new-1.rhop",
-      kind: @monitor.WatchKind::Modified,
-      timestamp: 1700000007000L,
-      raw: "rename",
-    },
-  )
+  w.handle_event(@monitor.WatchEvent::{
+    path: dir + "/new-1.rhop",
+    kind: @monitor.WatchKind::Modified,
+    timestamp: 1700000007000L,
+    raw: "rename",
+  })
   assert_eq(w.seen.val.length(), 2)
   ffi_wb_rmrf(dir)
 }

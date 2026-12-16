@@ -346,3 +346,21 @@ MoonBit 侧解码零变更。
 - **BUG-8 FIXED**：relay PUT 加 8MB body 上限（超限 413 + 断连）；token 为空时强制回环 127.0.0.1 监听（零鉴权面不得出回环）。
 - **BUG-9 FIXED**：watch_server / watch_file_server 参数解析补缺值友好报错（「参数错误：<flag> 缺少值」），不再 runtime 崩溃。
 - **O-2 处置**：origin URL 已重写为无凭据形态（https://atomgit.com/VictorTop_atomcode-apps/rxmbt.git）；旧 token 吊销需在 AtomGit 侧完成。
+## BUG-10 [2026-12-16T07:53:56Z] [high] FIXED
+- summary: monitor js 轨 fs_write_atomic 不建父目录、fs_list_rhop 递归且不过滤 —— 与 native 契约分叉（原子写/列目录）
+- detail: 位置：monitor/fs_native.mbt 的 extern "js" js_fs_op 分支（write / list）。
+现象：① fs_write_atomic 文档契约（docs/native-fs-primitives-technical-documentation.md 1.1.2「自动创建不存在的父目录」，native C stub 确实 mkdir -p）在 js 轨缺失 —— 同一段 MoonBit 代码 native 成功、js 返回 FsError::Io；② fs_list_rhop 契约（1.1.3「列出目录下所有 .rhop 文件，排除临时文件」）在 js 轨用 readdirSync(recursive:true) 且零过滤，返回子目录文件 + 非 .rhop + .rhop.tmp，上层 from_filesystem_with 会把非消息文件当同层消息解析（native 只看本层且只留 *.rhop）。
+影响面：rhop_native.mbt 的 from_filesystem / from_filesystem_with 在 js 目标行为与 native 不一致（消息/垃圾文件混入、写共享目录直接失败）。
+验证：monitor/fs_js_wbtest.mbt 新增回归（列目录长度为 1 且只含 a.rhop；写不存在的父目录成功）。变异对照：把 list 改回 recursive 无过滤 → 3 != 1 红；删 mkdirSync → 「准备目录失败」红；还原后 3/3 绿。
+- reported_by: deveco（T0r2 DevEco 巡检）
+## BUG-11 [2026-12-16T07:54:43Z] [low] FIXED
+- summary: rhop_list_test/.dummy 与 server.log 未清未忽略 —— 测试残留与运行日志污染 git status
+- detail: 位置：rhop/rhop_native_wbtest.mbt（两处 fs_list_rhop 白盒用例）+ .gitignore。
+现象：第二条用例用 `.dummy` 占位文件建目录，测试结束只删长名/引号名文件，漏删 `.dummy` ⇒ 工作区永久残留未跟踪目录 `rhop_list_test/`（git status 噪音）；`server.log`（MCP server 运行日志）同样未进 .gitignore，每次会话都表现为未跟踪文件。
+对照：同族的 `rhop_native_test/` 早已由 .gitignore 挡住（注释「测试内创建，测试后残留」），`rhop_list_test/` 与 `server.log` 是同类漏网。
+验证：修后连续跑 js/native/wasm 三目标全量，`git status --porcelain` 只剩真实改动，无 rhop_list_test / server.log 条目。
+- reported_by: deveco（T0r2 DevEco 巡检）
+
+
+### FIXED(2026-12-16T07:55:12Z / BUG-10, BUG-11)
+- evidence: BUG-10：真源 monitor/fs_native.mbt js 分支 —— write 增加 node:path dirname + fs.mkdirSync(recursive:true)，list 改为 readdirSync(withFileTypes) 过滤 isFile() 且只留 .rhop、排除 .rhop.tmp（non-recursive）。回归锁 monitor/fs_js_wbtest.mbt「fs_list_rhop(js): 只返回本层 .rhop、排除 .rhop.tmp 与非 rhop 文件」（断言 length==1 且 flist[0]=="a.rhop"，同时覆盖写不存在的父目录）；变异双对照实测：list 回退 recursive 无过滤 → `3 != 1` 红，删 mkdirSync → 「准备目录失败」红，还原 3/3 绿。BUG-11：真源 .gitignore 增 `/rhop_list_test/` 与 `/server.log`，rhop/rhop_native_wbtest.mbt 末尾补 `fs_remove(tmp_dir + "/.dummy")`；回归锁=三目标全量重跑后 `git status --porcelain` 不再出现 rhop_list_test/ 与 server.log（js 901 / native 687 / wasm 645，failed 0）。

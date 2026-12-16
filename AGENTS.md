@@ -55,6 +55,28 @@ You can browse and install extra skills here:
   `moon coverage analyze > uncovered.log` to see which parts of your code are
   not covered by tests.
 
+## 本仓验证链（巡检基线 2026-12-16，moon 0.1.20261207）
+
+按顺序跑，任一步红就停下修：
+
+```powershell
+moon fmt --check                       # 格式门（0 表示无改动）
+moon check                             # 类型检查（0 errors；warnings 见下）
+moon build --target js                 # js 后端构建
+moon test --target js                  # js 全量（当前 901 例 / 7 skip / 0 failed）
+$env:PATH = "$PWD\sqlite\vendor;$env:PATH"; moon test --target native   # 687 / 7 / 0
+moon test --target wasm                # 645 / 7 / 0
+moon info && moon fmt                  # 接口与格式化收口（.mbti 无意外 diff 才算安全重构）
+```
+
+- **native 必须前置 `sqlite/vendor` 进 PATH**：测试二进制链接 `sqlite/vendor/sqlite3.lib`、
+  运行时加载 `sqlite3.dll`；不加会以 `exit code 0xc0000135 (STATUS_DLL_NOT_FOUND)` 整批失败
+  （看起来像产品红，其实是环境缺失）。等价入口：`bash scripts/test_all.sh`。
+- `moon check` 会刷出大量 `unused_package` / 「`link` without declaring `pkgtype`」告警，
+  属已知存量噪音（不计入失败判据）；新增告警仍应就地清掉。
+- 测试会在工作区留下 `rhop_native_test/`、`rhop_list_test/` 等运行时目录，两者均由
+  `.gitignore` 挡住；`server.log`（MCP server 运行日志）同理。
+
 ## 线上仓库凭据（必读）
 
 - 一切线上仓库操作（git push / release / PR / 包发布）一律使用环境变量认证：`GITCODE_TOKEN`、`GITHUB_TOKEN`、`PYPI_TOKEN`。
@@ -63,3 +85,13 @@ You can browse and install extra skills here:
   - GitHub push：`git push https://x-access-token:${GITHUB_TOKEN}@github.com/<owner>/<repo>.git <branch>`
   - GitCode push：`git push https://oauth2:${GITCODE_TOKEN}@gitcode.com/<owner>/<repo>.git <branch>`
   - mooncakes 发布：`moon publish`，凭据同样取自环境，不向用户要 token。
+
+## 本机文件搜索（先查索引，别全盘遍历）
+
+本机常驻 `mcp-watcher` 文件索引守护（登录自启、实时增量同步），`E:\IDEProjects\AI` 与 `D:\work\clip` 已建库。找文件不要用 `Get-ChildItem -Recurse` / `find` / `grep -r`，先跑：
+
+```powershell
+& 'E:\IDEProjects\AI\_build\native\debug\build\cmd\main\main.exe' search 'E:\IDEProjects\AI' --keyword '<关键词>'
+```
+
+可追加 `--ext mbt`、`--type file|dir`、`--limit n`、`--format jsonl`；参数详解与守护管理见 `E:\IDEProjects\AI\mcp-watcher\AGENTS.md`。

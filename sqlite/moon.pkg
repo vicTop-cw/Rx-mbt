@@ -24,7 +24,5 @@ options(
     "sqlite_stub.mbt": [ "js", "wasm", "wasm-gc" ],
     "sqlite_native_test.mbt": [ "native" ],
   },
-  link: {
-    "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" },
-  },
+  link: { "native": { "cc-link-flags": "sqlite/vendor/sqlite3.lib" } },
 )

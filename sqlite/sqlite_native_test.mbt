@@ -146,18 +146,20 @@ test "sqlite native: 参数绑定五型往返" {
   if !d.exec("CREATE TABLE vals (a INTEGER, b INTEGER, c REAL, d TEXT, e BLOB)") {
     fail("建表失败: " + @utf8.decode_lossy(d.errmsg()))
   }
-  let stmt = d.prepare("INSERT INTO vals (a, b, c, d, e) VALUES (?, ?, ?, ?, ?)")
+  let stmt = d.prepare(
+    "INSERT INTO vals (a, b, c, d, e) VALUES (?, ?, ?, ?, ?)",
+  )
   if stmt is None {
     fail("prepare 失败: " + @utf8.decode_lossy(d.errmsg()))
   }
   let s = stmt.unwrap()
   if !s.bind_all([
-    Int(7),
-    Int64(9007199254740993),
-    Double(2.25),
-    Text(@utf8.encode("中文")),
-    Blob(Bytes::from_array([0, 1, 255])),
-  ]) {
+      Int(7),
+      Int64(9007199254740993),
+      Double(2.25),
+      Text(@utf8.encode("中文")),
+      Blob(Bytes::from_array([0, 1, 255])),
+    ]) {
     fail("bind_all 失败: " + @utf8.decode_lossy(d.errmsg()))
   }
   if !s.execute() {
