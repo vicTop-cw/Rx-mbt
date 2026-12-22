@@ -827,6 +827,12 @@ pub fn SqliteTaskStore::claim_next(
 /// 回收失效锁：LOCKED/RUNNING 且 expire_time < now 的任务回到 RETRY_PENDING 或 PENDING。
 ///
 /// 与 vools 一致：未超重试上限 → RETRY_PENDING（可再被领），否则 FAILED。
+///
+/// **已请求取消的任务必须落 CANCELLED**：`cancel()` 对 LOCKED/RUNNING 只打
+/// `cancel_requested` 标记，指望 worker 在安全点自行停止；worker 若先死（锁过期
+/// 回收），旧实现把它变回 RETRY_PENDING —— 而 `claim_next` 过滤
+/// `cancel_requested = 0`，这条任务既永远领不到、也永远不落终态，成了僵尸。
+/// 取消不是失败，因此这条路径**不消耗重试预算**。
 pub fn SqliteTaskStore::clean_stale_locks(
   self : SqliteTaskStore,
   now : String,
@@ -859,17 +865,35 @@ pub fn SqliteTaskStore::clean_stale_locks(
         continue
       }
     }
-    let next = if rec.retry_count < rec.max_retries {
+    let next = if rec.cancel_requested {
+      // 取消请求已生效但执行者已死：直接落终态，别留永远领不到的 RETRY_PENDING
+      TaskState::Cancelled
+    } else if rec.retry_count < rec.max_retries {
       TaskState::RetryPending
     } else {
       TaskState::Failed
     }
-    let extra = Json::object({
-      "worker_id": Json::null(),
-      "lock_time": Json::null(),
-      "expire_time": Json::null(),
-      "last_err": Json::string("锁过期回收（expire_time 已过）"),
-    })
+    // 回收**必须消耗一次重试预算**：旧实现只换状态不动 retry_count，于是
+    // `retry_count < max_retries` 恒成立 ⇒ max_retries 这条线永远够不着，
+    // worker 反复猝死（锁过期回收）时任务被无限重领，永不落 FAILED。
+    // 取消路径例外：取消不是失败，不动预算。
+    let extra = if rec.cancel_requested {
+      Json::object({
+        "worker_id": Json::null(),
+        "lock_time": Json::null(),
+        "expire_time": Json::null(),
+        "end_time": Json::string(now),
+        "last_err": Json::string("锁过期回收：取消请求已生效"),
+      })
+    } else {
+      Json::object({
+        "worker_id": Json::null(),
+        "lock_time": Json::null(),
+        "expire_time": Json::null(),
+        "retry_count": Json::number((rec.retry_count + 1).to_double()),
+        "last_err": Json::string("锁过期回收（expire_time 已过）"),
+      })
+    }
     match self.set_state(rec.task_name, next, None, true, extra, now) {
       Err(e) => {
         // C2 BUG-4：旧实现静默吞掉回收失败，上层只看到 Ok(0) 会误以为「没有要回收的」
@@ -1176,7 +1200,24 @@ pub fn SqliteTaskStore::apply_task(
             },
           ) {
           Err(e) => Err(e)
-          Ok(true) => Ok("updated")
+          Ok(true) =>
+            // set_state 只做 version+1；同步收敛要求落到**对端版本**（新者胜），
+            // 否则版本存在跳跃时本地永远追不上：同一包重放会被判 updated 而非
+            // ignored，重复覆盖直到逐次 +1 追上为止。WHERE version < ? 保证只升不降。
+            match
+              self.run(
+                "UPDATE " +
+                self.spec.table +
+                " SET version = ? WHERE task_name = ? AND version < ?",
+                [
+                  Json::number(rec.version.to_double()),
+                  Json::string(rec.task_name),
+                  Json::number(rec.version.to_double()),
+                ],
+              ) {
+              Err(e) => Err("同步收敛版本失败: " + e)
+              Ok(_) => Ok("updated")
+            }
           Ok(false) => Ok("ignored")
         }
       }

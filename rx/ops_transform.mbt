@@ -20,7 +20,7 @@ pub fn[T, E, U] Observable::map(
       next: fn(v : T) { next(mapper(v)) },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -48,7 +48,7 @@ pub fn[T, E, U] Observable::filter_map(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -68,33 +68,68 @@ pub fn[T, E, U] Observable::flat_map(
     let error = downstream.error
     let complete = downstream.complete
     // 收集所有内层订阅，dispose 时统一释放，避免资源泄漏
-    let inner_subs = Ref::Ref(Array(capacity=0))
+    let inner_subs : Ref[Array[Subscription]] = Ref::Ref(Array(capacity=0))
     let stopped = Ref::Ref(false)
-    let source_sub = source_fn({
+    // Rx 语义：外流完成只代表「不会再有新的内层」，已有的内层要跑完才向下游完成。
+    // 旧实现在外流 complete 时立刻 complete()：内层（挂在虚拟时钟上的 timer 等）
+    // 随后到期的值仍被原样转给下游 ⇒ on_next 出现在 on_completed 之后，
+    // 且内层句柄留在 inner_subs 里永不 dispose。
+    let outer_done = Ref::Ref(false)
+    let active = Ref::Ref(0)
+    let finish_ref : Ref[() -> Unit] = Ref::Ref(fn() {  })
+    let maybe_complete : () -> Unit = fn() {
+      if !stopped.val && outer_done.val && active.val == 0 {
+        stopped.val = true
+        complete()
+      }
+    }
+    finish_ref.val = maybe_complete
+    let source_sub = Ref::Ref(Subscription::empty())
+    // 内层报错必须终止整条链（与 switch_map 同口径）：只下发一次 error，
+    // 取消外流并释放全部内层订阅；否则 error 之后仍会继续订阅/发射。
+    let fail : (E) -> Unit = fn(e : E) {
+      if !stopped.val {
+        stopped.val = true
+        source_sub.val.dispose()
+        for sub in inner_subs.val {
+          sub.dispose()
+        }
+        error(e)
+      }
+    }
+    source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val {
           let inner = mapper(v)
+          active.val = active.val + 1
           let sub = inner.subscribe({
-            next,
-            error,
-            complete: fn() {  },
-            interrupt: Ref::Ref(None),
+            next: fn(u : U) { if !stopped.val { next(u) } },
+            error: fail,
+            complete: fn() {
+              active.val = active.val - 1
+              (finish_ref.val)()
+            },
+            interrupt: downstream.interrupt,
           })
           inner_subs.val.push(sub)
         }
       },
-      error,
+      error: fail,
       complete: fn() {
         if !stopped.val {
-          stopped.val = true
-          complete()
+          outer_done.val = true
+          (finish_ref.val)()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
+    if stopped.val {
+      // 同步源在订阅期间即报错：补一次释放，避免句柄悬挂
+      source_sub.val.dispose()
+    }
     Subscription::new(fn() {
       stopped.val = true
-      source_sub.dispose()
+      source_sub.val.dispose()
       for sub in inner_subs.val {
         sub.dispose()
       }
@@ -128,7 +163,7 @@ pub fn[T, E, Acc] Observable::scan(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -159,47 +194,87 @@ pub fn[T, E, U] Observable::switch_map(
     let init_sub : Subscription? = None
     let current = Ref::Ref(init_sub)
     let stopped = Ref::Ref(false)
+    let source_sub = Ref::Ref(Subscription::empty())
+    // Rx 语义：外流 complete 只代表「不会再有新的内层」，当前内层仍在跑时必须
+    // 等它完成再向下游 complete。旧实现在外流 complete 时立即 dispose 当前内层
+    // 并 complete() ⇒ 内层随后的值被丢弃、下游提前收到完成（与 flat_map 收口分叉）。
+    let outer_done = Ref::Ref(false)
+    let gen = Ref::Ref(0)
+    let completed_gen = Ref::Ref(-1)
+    let finish_ref : Ref[() -> Unit] = Ref::Ref(fn() {  })
+    let maybe_complete : () -> Unit = fn() {
+      if !stopped.val && outer_done.val {
+        match current.val {
+          None => {
+            stopped.val = true
+            complete()
+          }
+          Some(_) => ()
+        }
+      }
+    }
+    finish_ref.val = maybe_complete
     let dispose_current : () -> Unit = fn() {
       match current.val {
         Some(sub) => sub.dispose()
         None => ()
       }
       current.val = None
+      // 切换后旧内层的完成回调不得再影响新内层
+      gen.val = gen.val + 1
     }
-    let source_sub = source_fn({
+    // 内层报错必须终止整条链（与 flat_map 同口径）：只下发一次 error，取消外流
+    // 并释放当前内层；否则 error 之后外流仍会继续订阅新内层并 next。
+    let fail : (E) -> Unit = fn(e : E) {
+      if !stopped.val {
+        stopped.val = true
+        dispose_current()
+        source_sub.val.dispose()
+        error(e)
+      }
+    }
+    source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val {
           dispose_current()
           let inner = mapper(v)
+          let my_gen = gen.val
           let inner_sub = inner.subscribe({
             next,
-            error,
-            complete: fn() {  },
-            interrupt: Ref::Ref(None),
+            error: fail,
+            complete: fn() {
+              if !stopped.val && gen.val == my_gen {
+                completed_gen.val = my_gen
+                current.val = None
+                (finish_ref.val)()
+              }
+            },
+            interrupt: downstream.interrupt,
           })
-          current.val = Some(inner_sub)
+          if !stopped.val && gen.val == my_gen && completed_gen.val != my_gen {
+            current.val = Some(inner_sub)
+          } else {
+            inner_sub.dispose()
+          }
         }
       },
-      error: fn(e : E) {
-        if !stopped.val {
-          stopped.val = true
-          dispose_current()
-          error(e)
-        }
-      },
+      error: fail,
       complete: fn() {
         if !stopped.val {
-          stopped.val = true
-          dispose_current()
-          complete()
+          outer_done.val = true
+          (finish_ref.val)()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
+    if stopped.val {
+      // 同步源在订阅期间即报错：补一次释放，避免句柄悬挂
+      source_sub.val.dispose()
+    }
     Subscription::new(fn() {
       stopped.val = true
       dispose_current()
-      source_sub.dispose()
+      source_sub.val.dispose()
     })
   }
   Observable::new(subscribe_fn)
@@ -244,7 +319,7 @@ pub fn[T, E, K : Hash + Eq] Observable::group_by(
         })
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)

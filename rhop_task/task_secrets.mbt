@@ -105,18 +105,34 @@ pub fn mask_value(value : String, keep : Int32) -> String {
   if value == "" {
     return ""
   }
-  if @rp.is_secret(value) {
-    if value.length() <= keep * 2 {
+  // keep < 0 曾让 `len <= keep*2` 恒假、`take_prefix` 的 `n >= len` 判断失效，
+  // get_view 退回整串 ⇒ 「打码」函数原样吐出明文。打码永远不该泄露原文：
+  // 负数一律按 0 处理（只留 "***" / "***CIPHER***"）。
+  //
+  // 同理，**超大 keep 会让 `keep * 2` 在 Int32 上回绕成负数**（keep=2e9 ⇒
+  // 2*keep = -294967296），判据同样恒假，于是 take_prefix 拿到 n>len 直接返回
+  // 整串、drop_prefix 拿到负下标返回 ""，结果还是 `明文 + "***"`。故先把 k
+  // 收敛到 `value.length()`，再用**减法**判短值（k >= ceil(len/2)），彻底不碰乘法。
+  let raw_k = if keep < 0 { 0 } else { keep }
+  let secret = @rp.is_secret(value)
+  if raw_k == 0 {
+    return if secret { "***CIPHER***" } else { "***" }
+  }
+  let n = value.length()
+  let k = if raw_k > n { n } else { raw_k }
+  let is_short = k >= n - n / 2
+  if secret {
+    if is_short {
       return "***CIPHER***"
     }
-    return take_prefix(value, keep + @rp.secret_prefix.length()) +
+    return take_prefix(value, k + @rp.secret_prefix.length()) +
       "***" +
-      drop_prefix(value, value.length() - keep)
+      drop_prefix(value, n - k)
   }
-  if value.length() <= keep * 2 {
+  if is_short {
     return "***"
   }
-  take_prefix(value, keep) + "***" + drop_prefix(value, value.length() - keep)
+  take_prefix(value, k) + "***" + drop_prefix(value, n - k)
 }
 
 ///|

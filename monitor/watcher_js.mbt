@@ -9,28 +9,26 @@
 /// 注意：node fs.watch 对单文件监控需要绑定其父目录句柄 + filename 过滤，
 /// 这里直接 watch 目标路径本身（fs.watch 支持直接 watch 文件路径）。
 pub fn watch_file(path : String) -> @rx.Observable[WatchEvent, WatchError] {
-  watch_path(path)
+  watch_path(path, true)
 }
 
 ///|
 /// 监控整个文件夹（事件驱动），该目录下的任何文件/子目录变更都会触发。
 pub fn watch_folder(path : String) -> @rx.Observable[WatchEvent, WatchError] {
-  watch_path(path)
+  watch_path(path, false)
 }
 
 ///|
-fn watch_path(path : String) -> @rx.Observable[WatchEvent, WatchError] {
+fn watch_path(
+  path : String,
+  is_file : Bool,
+) -> @rx.Observable[WatchEvent, WatchError] {
   @rx.Observable::new(fn(
     observer : @rx.Observer[WatchEvent, WatchError],
   ) -> @rx.Subscription {
     let id = ffi_watch_start(path, fn(id, kind_tag, ts, raw, fname) {
-      // fname 为空（后端给不出文件名）时事件路径 = 监控根本身，同样归一化，
-      // 保证下发给消费者的路径恒为 "/" 分隔口径。
-      let full = if fname == "" {
-        normalize_root(path)
-      } else {
-        join_path(path, fname)
-      }
+      // 事件路径由 event_path_for 统一裁决（单文件 / 目录两种 watch 形态）。
+      let full = event_path_for(is_file, path, fname)
       let kind = match kind_tag {
         0 => WatchKind::Created
         1 => WatchKind::Modified
@@ -51,11 +49,22 @@ fn watch_path(path : String) -> @rx.Observable[WatchEvent, WatchError] {
 ///|
 /// 路径归一化为 "/" 分隔：反斜杠转正斜杠、折叠重复分隔符、去尾分隔符。
 /// monitor 不依赖 rhop 包，与 rhop transport_local 的 normalize_path 同口径本地实现。
+///
+/// UNC 前缀 `//`（源自 `\\\\server\\share`）必须保留：折叠成单斜杠会把
+/// 网络共享路径变成当前盘根下的相对路径，事件路径随之与真实文件错位。
 fn normalize_root(p : String) -> String {
   let s = p.replace_all(old="\\", new="/")
   let sb = StringBuilder()
-  let mut prev_slash = false
-  for i in 0..<s.length() {
+  let unc = s.length() >= 2 &&
+    s.get_char(0).unwrap_or(' ') == '/' &&
+    s.get_char(1).unwrap_or(' ') == '/'
+  let mut start = 0
+  if unc {
+    sb.write_string("//")
+    start = 2
+  }
+  let mut prev_slash = unc
+  for i in start..<s.length() {
     let ch = s.get_char(i).unwrap_or('/')
     if ch == '/' {
       if !prev_slash {
@@ -68,10 +77,30 @@ fn normalize_root(p : String) -> String {
     }
   }
   let collapsed = sb.to_string()
-  if collapsed.length() > 1 && collapsed.has_suffix("/") {
+  // 与 rhop transport_local 的 normalize_path 同口径：盘符根（"C:/"）与 UNC 前缀
+  // （"//"）都不能削——`C:` 在 Windows 上是「C 盘当前目录」，会静默改指向。
+  let is_drive_root = collapsed.length() == 3 &&
+    collapsed.get_char(1).unwrap_or(' ') == ':'
+  if collapsed.length() > 1 &&
+    collapsed.has_suffix("/") &&
+    !is_drive_root &&
+    collapsed != "//" {
     collapsed[:collapsed.length() - 1].to_owned()
   } else {
     collapsed
+  }
+}
+
+///|
+/// 计算事件路径：单文件 watch 的事件必然指向被监控的那个文件本身
+/// （node fs.watch 对文件回调的 `filename` 就是该文件 basename，再 join 一次会
+/// 得到 `<file>/<file>` 这种不存在的路径）；目录 watch 才需要把相对名拼到根上。
+/// `fname` 为空（后端给不出文件名）时，两种形态都回落到监控根。
+fn event_path_for(is_file : Bool, root : String, fname : String) -> String {
+  if is_file || fname == "" {
+    normalize_root(root)
+  } else {
+    join_path(root, fname)
   }
 }
 

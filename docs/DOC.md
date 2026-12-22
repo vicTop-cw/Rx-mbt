@@ -116,7 +116,7 @@
 | `flat_map_latest` | `fn flat_map_latest(Self[T, E], (T) -> Observable[U, E]) -> Observable[U, E]` | 别名 `switch_map` |
 | `concat_map` | `fn concat_map(Self[T, E], (T) -> Observable[U, E]) -> Observable[U, E]` | 串行平铺（前一个完成才订阅下一个） |
 | `scan` | `fn scan(Self[T, E], Acc, (Acc, T) -> Acc) -> Observable[Acc, E]` | 累积并发出每个中间结果 |
-| `switch_map` | `fn switch_map(Self[T, E], (T) -> Observable[U, E]) -> Observable[U, E]` | 切换到最新内部流，取消旧订阅 |
+| `switch_map` | `fn switch_map(Self[T, E], (T) -> Observable[U, E]) -> Observable[U, E]` | 切换到最新内部流，取消旧订阅；外流完成后等当前内层完成再 complete |
 | `group_by` | `fn group_by(Self[T, E], (T) -> K, () -> Observable[T, E]) -> Observable[(K, Observable[T, E]), E]` | 按键分组，发出 `(key, 子流)` |
 | `curry_map` | `fn curry_map((T, A) -> R, A) -> (Observable[T, E]) -> Observable[R, E]` | 柯里化映射：先绑定参数返回函数，再应用到流 |
 
@@ -139,7 +139,7 @@
 | `take_n_events` | `fn take_n_events(Self[T, E], Int) -> Observable[T, E]` | 取前 n 个事件后完成 |
 | `skip_last` | `fn skip_last(Self[T, E], Int) -> Observable[T, E]` | 跳过最后 n 个值 |
 | `take_last` | `fn take_last(Self[T, E], Int) -> Observable[T, E]` | 只取最后 n 个值 |
-| `element_at` | `fn element_at(Self[T, E], Int) -> Observable[T, E]` | 取第 index 个值；越界发 `E::default()` 错误 |
+| `element_at` | `fn element_at(Self[T, E], Int) -> Observable[T, E]` | 取第 index 个值；越界发 `E::default()` 错误；**负下标订阅即发错误、不消费任何源值** |
 | `distinct` | `fn distinct(Self[T, E]) -> Observable[T, E]`（T : Hash + Eq） | 全局去重 |
 | `distinct_by` | `fn distinct_by(Self[T, E], (T) -> K) -> Observable[T, E]`（K : Hash + Eq） | 按键去重 |
 | `distinct_until_changed` | `fn distinct_until_changed(Self[T, E]) -> Observable[T, E]`（T : Eq） | 去连续重复 |
@@ -207,15 +207,15 @@
 | 方法 | 签名 | 说明 |
 |---|---|---|
 | `start_with` | `fn start_with(Self[T, E], Array[T]) -> Observable[T, E]` | 订阅时先发射前缀再发射源值 |
-| `concat` | `fn concat(Self[T, E], Self[T, E]) -> Observable[T, E]` | 串接两个流（前一个完成才订阅下一个） |
-| `merge` | `fn merge(Self[T, E], Self[T, E]) -> Observable[T, E]` | 合并两个流（交错） |
-| `zip` | `fn zip(Self[T, E], Self[U, E]) -> Observable[(T, U), E]` | 按位置配对；任一源完成即终止 |
-| `combine_latest` | `fn combine_latest(Self[T, E], Observable[U, E]) -> Observable[(T, U), E]` | 任一源有新值时组合各自最新值 |
-| `with_latest_from` | `fn with_latest_from(Self[T, E], Observable[U, E]) -> Observable[(T, U), E]` | 主源发值时带次源最新值 |
-| `amb` | `fn amb(Self[T, E], Self[T, E]) -> Observable[T, E]` | 先发射者胜出，取消另一路 |
+| `concat` | `fn concat(Self[T, E], Self[T, E]) -> Observable[T, E]` | 串接两个流（前一个完成才订阅下一个；源 `on_error` 即终止整链，不再订阅后段） |
+| `merge` | `fn merge(Self[T, E], Self[T, E]) -> Observable[T, E]` | 合并两个流（交错；与 concat 共用「错误即终止」口径） |
+| `zip` | `fn zip(Self[T, E], Self[U, E]) -> Observable[(T, U), E]` | 按位置配对；任一源完成且缓冲耗尽即终止。**终止收口**：一方在订阅期就完成/报错时不再订阅另一方，配对耗尽时先经 interrupt 通道中断同步源再收尾（否则 `repeat_infinite` 类同步源空转） |
+| `combine_latest` | `fn combine_latest(Self[T, E], Observable[U, E]) -> Observable[(T, U), E]` | 任一源有新值时组合各自最新值；**任一源「从未发值即完成」⇒ 结果立即完成**（不会再有任何组合），且不再订阅另一源 |
+| `with_latest_from` | `fn with_latest_from(Self[T, E], Observable[U, E]) -> Observable[(T, U), E]` | 主源发值时带次源最新值；次源「从未发值即完成」⇒ 结果立即完成；主源完成后释放次源订阅 |
+| `amb` | `fn amb(Self[T, E], Self[T, E]) -> Observable[T, E]` | 先发射者胜出，取消另一路；**胜负已定或已终止后不再订阅另一路**（同步无限源不得在结果收口后被拉起来空转） |
 | `end_with` | `fn end_with(Self[T, E], Array[T]) -> Observable[T, E]` | 完成前追加后缀值 |
 | `iif` | `fn iif(Bool, Observable[T, E], Observable[T, E]) -> Observable[T, E]` | 条件为真选 then 分支 |
-| `sequence_equal` | `fn sequence_equal(Self[T, E], Observable[T, E]) -> Observable[Bool, E]`（T : Eq） | 两流逐元素相等发 true |
+| `sequence_equal` | `fn sequence_equal(Self[T, E], Observable[T, E]) -> Observable[Bool, E]`（T : Eq） | 两流逐元素相等发 true；左源在订阅期报错即收口，不再订阅右源 |
 
 ---
 
@@ -228,7 +228,7 @@
 | `some` | `fn some(Self[T, E], (T) -> Bool) -> Observable[Bool, E]` | 命中发 true，否则完成时发 false |
 | `find` | `fn find(Self[T, E], (T) -> Bool) -> Observable[T, E]` | 发首个匹配值后完成 |
 | `find_index` | `fn find_index(Self[T, E], (T) -> Bool) -> Observable[Int64, E]` | 发匹配索引；未找到发 -1 |
-| `is_empty` | `fn is_empty(Self[T, E]) -> Observable[Bool, E]` | 完成时无值发 true |
+| `is_empty` | `fn is_empty(Self[T, E]) -> Observable[Bool, E]` | 首个值即判非空发 false 并**立刻停止消费上游**；无值完成才发 true |
 
 ---
 
@@ -239,7 +239,7 @@
 | `retry` | `fn retry(Self[T, E], Int) -> Observable[T, E]` | 出错重试最多 n 次（立即重试） |
 | `retry_indefinitely` | `fn retry_indefinitely(Self[T, E]) -> Observable[T, E]` | 出错无限重试 |
 | `retry_when` | `fn retry_when(Self[T, E], (E) -> Bool) -> Observable[T, E]` | 谓词为 true 才重试，否则转发错误 |
-| `retry_with_backoff` | `fn retry_with_backoff(Self[T, E], Int64) -> Observable[T, E]` | 指数退避重试（2^n 倍初始延迟），默认时钟 |
+| `retry_with_backoff` | `fn retry_with_backoff(Self[T, E], Int64) -> Observable[T, E]` | 指数退避重试（2^n 倍初始延迟，指数封顶 30、延迟饱和到 1e12 ms），默认时钟 |
 | `retry_with_backoff_on` | `fn retry_with_backoff_on(Self[T, E], Clock, Int64) -> Observable[T, E]` | 指定时钟的指数退避重试 |
 | `catch_error` | `fn catch_error(Self[T, E], (E) -> Observable[T, E]) -> Observable[T, E]` | 出错时切换到 handler 返回的备用流 |
 | `on_error_return` | `fn on_error_return(Self[T, E], T) -> Observable[T, E]` | 出错时发射兜底值并完成 |
@@ -260,7 +260,7 @@
 | 方法 | 签名 | 说明 |
 |---|---|---|
 | `delay` / `delay_on` | `fn delay(Self[T, E], Int64) -> Observable[T, E]` | 每个值延迟 ms 毫秒发射 |
-| `debounce` / `debounce_on` | `fn debounce(Self[T, E], Int64) -> Observable[T, E]` | 防抖：停止发射 ms 后发最后一个值；完成时立即刷出 |
+| `debounce` / `debounce_on` | `fn debounce(Self[T, E], Int64) -> Observable[T, E]` | 防抖：停止发射 ms 后发最后一个值（**窗口由最新来的值重新计时**，不是固定窗口尾值节流）；完成时立即刷出 |
 | `throttle` / `throttle_on` | `fn throttle(Self[T, E], Int64) -> Observable[T, E]` | 节流：每 ms 最多放行一个值 |
 | `throttle_first` | `fn throttle_first(Self[T, E], Int64) -> Observable[T, E]` | 窗口首值立即发 |
 | `rate_limit` / `rate_limit_on` | `fn rate_limit(Self[T, E], Int64) -> Observable[T, E]` | 限速：ms 内只放行一个 |
@@ -283,7 +283,7 @@
 | `pairwise` | `fn pairwise(Self[T, E]) -> Observable[(T, T), E]` | 每对相邻值 `(prev, cur)` |
 | `pairwise_with_buffer` | `fn pairwise_with_buffer(Self[T, E], Int) -> Observable[(Array[T], Array[T]), E]` | 前后缓冲窗口对 |
 | `buffer_count` | `fn buffer_count(Self[T, E], Int) -> Observable[Array[T], E]` | 按数量窗口缓冲 |
-| `switch` | `fn switch(Self[Observable[T, E], E]) -> Observable[T, E]` | 切换到最新内部流 |
+| `switch` | `fn switch(Self[Observable[T, E], E]) -> Observable[T, E]` | 切换到最新内部流；外流完成后等当前内层完成再 complete |
 | `sample_first` | `fn sample_first(Self[T, E]) -> Observable[T, E]` | 只发首值（等价 `first`） |
 | `skip_until_data` | `fn skip_until_data(Self[T, E], (T) -> Bool) -> Observable[T, E]` | 谓词首次为 true 前跳过 |
 | `take_until_data` | `fn take_until_data(Self[T, E], (T) -> Bool) -> Observable[T, E]` | 谓词首次为 true 后停止 |
@@ -442,7 +442,7 @@
 | `sample_first` | `fn sample_first(Observable[T, E]) -> Observable[T, E]` | 首值 |
 | `sequence_equal` | `fn sequence_equal(Observable[T, E], Observable[T, E]) -> Observable[Bool, E]`（T : Eq） | 序列相等 |
 | `std` | `fn std(Observable[Double, E]) -> Observable[Double, E]` | 标准差 |
-| `switch` | `fn switch(Observable[Observable[T, E], E]) -> Observable[T, E]` | 最新内部流 |
+| `switch` | `fn switch(Observable[Observable[T, E], E]) -> Observable[T, E]` | 最新内部流；外流完成后等当前内层完成再 complete |
 | `variance` | `fn variance(Observable[Double, E]) -> Observable[Double, E]` | 方差 |
 | `with_latest_from` | `fn with_latest_from(Observable[T, E], Observable[U, E]) -> Observable[(T, U), E]` | 带最新值 |
 | `zip` | `fn zip(Observable[T, E], Observable[U, E]) -> Observable[(T, U), E]` | 配对 |
@@ -511,9 +511,16 @@
 
 ### Observable 层（流式/收集式操作符）
 
+> 同步无限源（`iterate` / `repeat_infinite` / `cycle` / `unfoldr`）靠 `Observer.interrupt`
+> 通道停止：`take` / `take_while` 与全部早停类操作符（`first(predicate)` / `contains` /
+> `element_at` / `sample_first` / `take_until_data` / `every` / `some` / `find` /
+> `find_index`）取够值后会调用该通道中断同步循环；中间层操作符原样透传
+> `downstream.interrupt`，因此 `iterate(...).map(...).first(pred)` 也能正常结束
+> （见 BUG-43）。
+
 | Haskell | rx-mbt Observable | 语义 |
 |---|---|---|
-| `iterate f x` | `iterate(f, x)` | 无限发射 `x, f(x), f(f(x))...`，配合 `take` 截断 |
+| `iterate f x` | `iterate(f, x)` | 无限发射 `x, f(x), f(f(x))...`，配合 `take` / 早停操作符截断 |
 | `repeat x` | `repeat_infinite(x)` | 无限重复同一值 |
 | `cycle xs` | `cycle(xs)` | 无限循环数组 |
 | `unfoldr f z` | `unfoldr(f, z)` | 用 `f : (S) -> (T, S)?` 逐步展开 |
@@ -612,6 +619,7 @@
 6. **虚拟时钟**：所有时间类操作符基于 `Clock`（默认 `default_clock`），测试用 `advance_time(ms)` 推进；`interval`/`timer` 需推进时钟才会触发。
 7. **错误类型**：`element_at` 越界、`timeout` 超时均发射 `E::default()`。
 8. **背压占位**：`backpressure_*` 在同步模型下透传（无积压场景），保留 Rx-Rust 签名便于后续异步扩展。
+9. **错误即终止（含 notifier 与内层流）**：任何 `on_error` 都终止整条链 —— `flat_map` 的内层错误终止外流并释放全部内层订阅；`skip_until` / `take_until` 的 trigger 报错直接下发给下游（不得静默吞掉）；`buffer_time_on` / `window_on` 出错即停 tick、清空缓冲。错误之后不得再出现 `on_next`，也不得重复 `on_error`。
 
 ## rhop（vools-rhop 协议复刻）
 
@@ -866,6 +874,7 @@ pub fn make_shared_path_from_views(&SharedPath, &SharedPath?) -> SharedPathView
 pub struct LocalSharedPath { root : String }
 pub fn LocalSharedPath::new(String) -> Self
 pub fn normalize_path(String) -> String
+// \→/、折叠重复分隔符、去尾斜杠；保留 UNC 前缀 "//" 与盘符根 "C:/"（不削成 "C:"）。
 pub fn join_shared(String, String) -> String
 pub fn write_text_atomic(String, String, String) -> Result[Unit, String]   // tmp + rename
 pub fn read_text_at(String, String) -> Result[String, String]
@@ -904,6 +913,8 @@ pub struct HttpResp { status : Int32; body : String }
 ### transport_selector.mbt / online.mbt / relay.mbt —— 通道与中转
 
 > **安全（C4）**：`RelayServer` 校验 `x-rhop-token` 时对两侧先做 sha256 再 `crypto.timingSafeEqual`（恒时比较，避免长度/前缀时序侧信道）。
+>
+> **启动握手（BUG-31）**：`start()` 轮询子进程写的端口文件，共 100 次、每次 50ms。**每次尝试都必须走完「睡眠 + 计数」**：内容为空/半截/非法 JSON 一律视为「尚未就绪」并继续等（解析失败回落 `Json::null()`），只有耗尽尝试次数才返回带最后一次内容的可诊断 `Err`。任何「跳过计数」的分支（旧实现的 `catch { _ => continue }`）都会让 5 秒超时失效、进程在坏内容上死循环。
 
 ```moonbit
 pub fn select_transport(Array[&OnlineChannel], &SharedPath?) -> TransportSelection
@@ -1141,7 +1152,7 @@ pub fn get_clipboard_backend() -> &ClipboardBackend?
 pub fn get_clipboard_backend_name() -> String?
 pub fn read_clipboard(backend? : &ClipboardBackend) -> String
 pub fn write_clipboard(String, backend? : &ClipboardBackend) -> Bool
-pub fn last_read_reason() -> String
+pub fn last_read_reason() -> String        // 读失败时承载原因（命令后端失败会写入 err/退出码）
 pub fn set_clipboard_backend_probe(() -> &ClipboardBackend?) -> Unit        // 测试钩子
 pub fn reset_clipboard_backend_probe() -> Unit
 pub fn reset_clipboard_backend_cache() -> Unit
@@ -1269,8 +1280,14 @@ pub fn TaskRecord::with_owner(Self, String) -> Self
 pub fn TaskRecord::with_scheduled_at(Self, String) -> Self
 pub fn TaskRecord::with_created_at(Self, String) -> Self
 pub fn TaskRecord::validate(Self) -> Result[Unit, String]
+// validate：空 name/type、timeout_min 非有限正数（拒绝 0 / 负数 / NaN / Inf）、
+// retry_delay_min 负/非有限、retry_count 越界、version <= 0、空依赖名 → Err。
+// TaskQueue::submit 会在落库前调用它（提交边界校验，非法记录不入库）。
 pub fn TaskRecord::to_dict(Self) -> Json;  pub fn TaskRecord::from_dict(Json) -> Result[Self, String]
 pub fn utcnow_iso() -> String;  pub fn parse_iso(String) -> Int64?;  pub fn to_iso(String) -> String?
+// parse_iso 按当月真实天数校验（闰年 2 月 29 日放行）；2026-02-30 / 04-31 / 非闰年 02-29 → None（不静默滚动）
+// epoch 文本超出公历可表示域（公元 1 年 ~ 9999-12-31，即 -62135596800 ~ 253402300799）→ None
+// （不做 Int64 饱和：饱和会把伪造的巨大时间戳变成「很久以后」，锁/心跳永不失效）
 pub fn iso_add_seconds(String, Double) -> String;  pub fn utcnow_seconds() -> Int64
 pub fn task_record_from_json_text(String) -> Result[TaskRecord, String]
 // 状态/记录工具（增补）
@@ -1318,6 +1335,10 @@ pub fn SecretField::to_json(Self) -> Json
 pub fn find_secret_fields(Json) -> Array[SecretField]
 pub fn is_sensitive_leaf(String) -> Bool
 pub fn mask_value(String, Int) -> String;  pub fn mask_value_default(String) -> String
+// mask_value：keep 为保留的首/尾字符数；keep <= 0 一律按全量打码处理
+//（明文 "***"、密文 "***CIPHER***"），任何入参都不会原样返回原文。
+// 超大 keep（> 值长度）先收敛到长度再判短值，判据用减法（k >= ceil(len/2)），
+// 不做 keep*2 —— Int32 乘法在 keep≈2e9 时回绕成负数会让打码原样吐明文。
 pub fn resolve_config_secrets(Json, …) -> Result[(Json, Array[SecretFinding]), String]
 // 密文约定常量与诊断 helper（增补）
 pub let plain_suffix : String          // 明文文件名后缀
@@ -1344,6 +1365,8 @@ pub fn SqliteTaskStore::claim_next(Self, String, String, Double?) -> Result[Task
 pub fn SqliteTaskStore::set_state(Self, String, TaskState, Int32?, Bool, Json, String) -> Result[Bool, String]
 pub fn SqliteTaskStore::update_fields(Self, String, Json, String) -> Result[Bool, String]
 pub fn SqliteTaskStore::clean_stale_locks(Self, String) -> Result[Int32, String]
+// 回收过期锁：cancel_requested=1 的任务直接落 CANCELLED（不耗重试预算）；
+// 其余未超上限 → RETRY_PENDING（retry_count+1），超限 → FAILED。
 pub fn SqliteTaskStore::requeue(Self, String, String) -> Result[Bool, String]
 pub fn SqliteTaskStore::set_cancel_requested(Self, String, Bool, String) -> Result[Bool, String]
 pub fn SqliteTaskStore::get_task(Self, String) -> Result[TaskRecord?, String]
@@ -1363,7 +1386,9 @@ pub fn SqliteTaskStore::is_closed(Self) -> Bool;  pub fn SqliteTaskStore::close(
 pub(all) struct TaskQueue { … }
 pub fn TaskQueue::new(SqliteTaskStore, @rp.RhopCrypto?, Double, Bool, Int32) -> Self
 pub fn TaskQueue::from_config(SqliteTaskStore, TaskConfig) -> Self
-pub fn TaskQueue::submit(Self, Array[TaskRecord], String) -> Result[Int32, String]
+pub fn TaskQueue::submit(Self, Array<TaskRecord>, String) -> Result[Int32, String]
+// submit：逐条先 TaskRecord::validate（非法 timeout_min / retry 越界 → Err，
+// 「提交任务被拒（记录不合法）: …」），再加密 value 写 payload_enc；同名不覆盖。
 pub fn TaskQueue::claim(Self, String, String) -> Result[TaskRecord?, String]
 pub fn TaskQueue::mark_running(Self, String, String) -> Result[Bool, String]
 pub fn TaskQueue::mark_done(Self, String, Json, String) -> Result[Bool, String]
@@ -1373,7 +1398,7 @@ pub fn TaskQueue::retry_failed(Self, String, String) -> Result[Bool, String]
 pub fn TaskQueue::requeue(Self, String, String) -> Result[Bool, String]
 pub fn TaskQueue::list_tasks(Self, TaskState?, Int32) -> Result[Array[TaskRecord], String]
 pub fn TaskQueue::status_counts(Self) -> Result[Map[String, Int32], String]
-pub fn TaskQueue::decrypt_payload(Self, TaskRecord) -> Result[Json, String]
+pub fn TaskQueue::decrypt_payload(Self, TaskRecord) -> Result[Json, String]   // 密文解不开（无密钥/篡改）一律 Err，绝不把信封当明文
 pub fn TaskQueue::verify_payload_sha(Self, TaskRecord) -> Bool          // 增量
 pub fn TaskQueue::crypto_enabled(Self) -> Bool;  pub fn TaskQueue::store_of(Self) -> SqliteTaskStore
 pub fn TaskQueue::close(Self) -> Unit
@@ -1444,7 +1469,7 @@ pub fn TaskSync::export_and_mark(Self, Int32, String) -> Result[(Json, Int32), S
 | ⛔ 未复刻 | `task/cli.py` / `task/daemon.py` / `task/local_runner.py` | 命令行、task 守护、本机执行快捷路径 |
 | ~~B1~~ ✅ 已解决 | 心跳文件格式 | 已按 vools 字节级对齐：`beat` 写纯文本 `<ISO.%fZ>`（`include_worker~` 默认 false）、`mark_closed` 写字面量 `"closed"`、`read` 三级兼容；**真 vools Heartbeat 双向互操作 6/6**（T0r15）|
 | ~~B2~~ ✅ 已解决 | 未来时间戳判定 | `max_future_skew_sec` 默认 **60s**（vools 同值）+ `with_max_future_skew`，超容差 **fail-closed** 判 dead（T0r15）|
-| B5 偏差 | 结果截断 | 用自定义 `__truncated__` 结构，vools 用尾部截断+省略号 |
+| B5 偏差 | 结果截断 | 用 `truncated` + `truncate_hint` + `result_head` 摘要结构，vools 用尾部截断+省略号；**预算按 UTF-8 字节判、按字节裁**（`result_chars` 是 UTF-16 码元数、`result_bytes` 是 UTF-8 字节数），裁点回退到字符边界，不会回落整段原文 |
 
 **复用而非重造**：载荷加密用 Batch B 的 `@rp.RhopCrypto`；摘要用 Batch A 的 `@rp.sha256_hex_of_utf8`；
 心跳/同步落盘用 Batch B 的 `@rp.SharedPath` 原子写；配置与密文解析复用 P2a 的 `TaskConfig` / `SecretResolver`；

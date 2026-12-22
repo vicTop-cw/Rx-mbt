@@ -182,7 +182,17 @@ pub fn[T, E] Observable::delay_on(
           timers.val.push(handle)
         }
       },
-      error,
+      error: fn(e : E) {
+        // Rx 语义：error 立即下发且**终止流**——挂起的延迟值全部丢弃，
+        // 否则 timer 到期后仍会 next，出现「终止之后还有值」。
+        if !stopped.val {
+          stopped.val = true
+          for t in timers.val {
+            t.dispose()
+          }
+          error(e)
+        }
+      },
       complete: fn() {
         if !stopped.val {
           // Rx 语义：complete 也要延迟到所有挂起值发射之后，
@@ -196,7 +206,7 @@ pub fn[T, E] Observable::delay_on(
           timers.val.push(handle)
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -234,9 +244,15 @@ pub fn[T, E] Observable::debounce_on(
     let complete = downstream.complete
     let init : T? = None
     let last_val = Ref::Ref(init)
-    let running = Ref::Ref(false)
     let stopped = Ref::Ref(false)
     let timer_handle = Ref::Ref(Subscription::empty())
+    // 防抖窗口必须由**最新一次来值**重新计时（Rx 语义）：每来一个值就换掉上一颗
+    // 定时器。旧实现只在「没有在跑的定时器」时起表，窗口不会被新值延长 —— 退化成
+    // 「固定窗口尾值节流」：值在窗口中途到达时，会在首值 + ms 处就被提前发射
+    // （例：ms=10，值在 t=0/t=5，真防抖应在 t=15 发射，旧实现 t=10 就发了）。
+    // `gen` 代号兜住「旧定时器已在 Clock::advance 的到期快照里，dispose 拦不住」：
+    // 只有最新一代的定时器回调才允许 flush。
+    let gen = Ref::Ref(0)
     let flush : () -> Unit = fn() {
       match last_val.val {
         Some(x) => {
@@ -250,18 +266,26 @@ pub fn[T, E] Observable::debounce_on(
       next: fn(v : T) {
         if !stopped.val {
           last_val.val = Some(v)
-          if !running.val {
-            running.val = true
-            timer_handle.val = clock.set_timer(ms, fn() {
-              running.val = false
-              if !stopped.val {
-                flush()
-              }
-            })
-          }
+          gen.val = gen.val + 1
+          let my_gen = gen.val
+          timer_handle.val.dispose()
+          timer_handle.val = clock.set_timer(ms, fn() {
+            if !stopped.val && gen.val == my_gen {
+              flush()
+            }
+          })
         }
       },
-      error,
+      error: fn(e : E) {
+        // Rx 语义：error 立即终止流——挂起值不 flush，定时器一并取消，
+        // 否则终止后 debounce timer 到期仍会吐出迟到值。
+        if !stopped.val {
+          stopped.val = true
+          last_val.val = None
+          timer_handle.val.dispose()
+          error(e)
+        }
+      },
       complete: fn() {
         if !stopped.val {
           stopped.val = true
@@ -272,7 +296,7 @@ pub fn[T, E] Observable::debounce_on(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -317,7 +341,7 @@ pub fn[T, E] Observable::throttle_on(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -408,14 +432,22 @@ pub fn[T, E : Default] Observable::timeout_on(
           arm()
         }
       },
-      error,
+      error: fn(e : E) {
+        // Rx 语义：error 终止流——必须取消超时 timer，否则它到期后会再发
+        // 一次 E::default()，下游收到两次终止信号。
+        if !stopped.val {
+          stopped.val = true
+          timer_handle.val.dispose()
+          error(e)
+        }
+      },
       complete: fn() {
         stopped.val = true
         // 取消挂起的超时 timer，避免时钟队列残留空转定时器
         timer_handle.val.dispose()
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -469,14 +501,22 @@ pub fn[T, E] Observable::sample_on(
     timer_handle.val = clock.set_timer(ms, tick)
     let source_sub = source_fn({
       next: fn(v : T) { latest.val = Some(v) },
-      error,
+      error: fn(e : E) {
+        // Rx 语义：error 终止流——停采样 timer，否则它到期仍会吐 latest，
+        // 且每轮自我重排造成终止后定时器空转。
+        if !stopped.val {
+          stopped.val = true
+          timer_handle.val.dispose()
+          error(e)
+        }
+      },
       complete: fn() {
         stopped.val = true
         // 取消采样 timer，避免时钟队列残留空转定时器
         timer_handle.val.dispose()
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true

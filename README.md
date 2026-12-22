@@ -70,7 +70,7 @@ moon test       # 运行全部测试
 | 编译目标 | `wasm`（`preferred_target = "wasm"`，见 `moon.mod`） |
 | 测试后端 | `moon test` 默认 wasm 后端；监控 / rhop 相关测试在 `js` 与 `native` 目标 |
 | 库版本 | `vicTop-cw/RX-MBT@0.5.1`（`moon.mod` 的 `version` 字段） |
-| 测试数量 | 全模块 **native 687 / js 901 / wasm 645**（用例总数，各含 7 例 `#skip`；2026-12-16 巡检实测，三目标均 0 失败）；rhop 明细见下方 rhop 章节与矩阵 |
+| 测试数量 | 全模块 **native 747 / js 969 / wasm 695**（用例总数，各含 7 例 `#skip`；2026-12-20 巡检实测，三目标均 0 失败）；rhop 明细见下方 rhop 章节与矩阵 |
 | 基准测试 | `test-suit/bench`（`#skip` 默认跳过，`moon test -g "bench"` 运行） |
 
 > 工具链版本以 `moon version` 输出为准。版本地板要求 `moon >= 0.1.20260724`（本项目使用了较新的 `moon.mod` / `moon.pkg` 语法与 Feature Flags：`rr_moon_mod, rr_moon_pkg`）；当前巡检基线为 `0.1.20261207`（2026-12-16 全量四步门禁实测通过）。
@@ -382,7 +382,7 @@ bash scripts/test_all.sh           # 跨平台总入口（自动修 PATH，抓�
 | `test-suit/rhop_interact`（js，2026-11-26 快照） | 28 | 全绿 |
 | `test-suit/rhop_business`（wasm / js / native，2026-11-26 快照） | 10 / 69 / 10 | 全绿 |
 | `test-suit/rhop_task`（wasm / js / native，2026-11-26 快照） | 46 / 103 / 46 | 全绿 |
-| **全模块（项目级）** | **check 0 errors / wasm 645 / js 901 / native 687**（2026-12-16 实测，各含 7 例 `#skip`） | 全绿 |
+| **全模块（项目级）** | **check 0 errors / wasm 695 / js 969 / native 747**（2026-12-20 实测，各含 7 例 `#skip`） | 全绿 |
 
 跨实现一致性由 `test-suit/rhop_js/fixtures/vools_vectors.json`（真实 vools-rhop 生成的 envelope 字节 /
 checksum / canonical JSON / digest / signer 向量）锁定，`scripts/verify_interop.py` 可反向复核。

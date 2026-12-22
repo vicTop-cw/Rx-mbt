@@ -357,6 +357,33 @@ fn is_epoch_number(text : String) -> Bool {
 }
 
 ///|
+/// 是否闰年（公历规则：4 年一闰、100 年不闰、400 年再闰）。
+fn is_leap_year(y : Int64) -> Bool {
+  (y % 4L == 0L && y % 100L != 0L) || y % 400L == 0L
+}
+
+///|
+/// 给定年月的天数（调用方保证 1 <= m <= 12）。
+///
+/// 为什么需要它：旧实现在 `parse_iso` 里只判 `dd <= 31`，于是 `2026-02-30`、
+/// `2026-04-31`、非闰年的 `2026-02-29` 都会被接受，再经 `days_from_civil`
+/// **静默滚动**成 3 月 2 日 / 5 月 1 日 / 3 月 1 日——锁过期时间、计划执行时间
+/// 这类由 `iso_add_seconds` 生成的字段会凭空偏移，且调用方无从察觉。
+fn days_in_month(y : Int64, m : Int64) -> Int64 {
+  if m == 2L {
+    if is_leap_year(y) {
+      29L
+    } else {
+      28L
+    }
+  } else if m == 4L || m == 6L || m == 9L || m == 11L {
+    30L
+  } else {
+    31L
+  }
+}
+
+///|
 /// 把多种时间写法解析为 epoch 秒（UTC），无法识别返回 None。
 ///
 /// 兼容（与 vools `parse_iso` 对齐）：`2026-10-21T11:02:50Z`、带小数秒、
@@ -370,7 +397,17 @@ pub fn parse_iso(value : String) -> Int64? {
   if is_epoch_number(text) {
     let parsed = @json.parse(text) catch { _ => return None }
     match parsed {
-      Number(v, ..) => return Some(v.to_int64())
+      Number(v, ..) => {
+        // Int64 无法无损表达时**显式拒绝**，绝不静默饱和：旧实现直接
+        // `v.to_int64()`，超界值被夹到 Int64 上限（9223372036854775807），
+        // 一个伪造的巨大时间戳就此变成「很久以后」——锁/心跳的过期判据
+        // 永远为假（锁永不回收、死节点被判活着）。区间取公历可表示域
+        // （公元 1 年 ~ 9999-12-31T23:59:59Z），与 format_epoch_seconds 同域。
+        if v != v || v > 253402300799.0 || v < -62135596800.0 {
+          return None
+        }
+        return Some(v.to_int64())
+      }
       _ => ()
     }
   }
@@ -427,7 +464,7 @@ pub fn parse_iso(value : String) -> Int64? {
     Some(v) => v
     None => return None
   }
-  if mo < 1L || mo > 12L || dd < 1L || dd > 31L {
+  if mo < 1L || mo > 12L || dd < 1L || dd > days_in_month(y, mo) {
     return None
   }
   // 时间：HH:MM:SS[.fff]（缺省 0）
@@ -780,14 +817,18 @@ pub fn TaskRecord::validate(self : TaskRecord) -> Result[Unit, String] {
       "TaskRecord: task_type 不能为空（task_name=\{self.task_name}）",
     )
   }
-  if self.timeout_min <= 0.0 {
+  if self.timeout_min.is_nan() ||
+    self.timeout_min.is_inf() ||
+    self.timeout_min <= 0.0 {
     return Err(
-      "TaskRecord: timeout_min 必须为正（\{self.timeout_min.to_string()}，task_name=\{self.task_name}）",
+      "TaskRecord: timeout_min 必须为正的有限数（\{self.timeout_min.to_string()}，task_name=\{self.task_name}）",
     )
   }
-  if self.retry_delay_min < 0.0 {
+  if self.retry_delay_min.is_nan() ||
+    self.retry_delay_min.is_inf() ||
+    self.retry_delay_min < 0.0 {
     return Err(
-      "TaskRecord: retry_delay_min 不能为负（\{self.retry_delay_min.to_string()}）",
+      "TaskRecord: retry_delay_min 不能为负/非有限数（\{self.retry_delay_min.to_string()}）",
     )
   }
   if self.max_retries < 0 {

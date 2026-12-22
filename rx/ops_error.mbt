@@ -44,7 +44,7 @@ pub fn[T, E] Observable::retry(
             complete()
           }
         },
-        interrupt: Ref::Ref(None),
+        interrupt: downstream.interrupt,
       })
     }
     try_ref.val = try_subscribe
@@ -86,7 +86,7 @@ pub fn[T, E] Observable::retry_indefinitely(
             complete()
           }
         },
-        interrupt: Ref::Ref(None),
+        interrupt: downstream.interrupt,
       })
     }
     try_ref.val = try_subscribe
@@ -138,7 +138,7 @@ pub fn[T, E] Observable::retry_when(
             complete()
           }
         },
-        interrupt: Ref::Ref(None),
+        interrupt: downstream.interrupt,
       })
     }
     try_ref.val = try_subscribe
@@ -181,6 +181,9 @@ pub fn[T, E] Observable::retry_with_backoff_on(
     let timers = Ref::Ref(Array(capacity=0))
     // 保存当前源订阅句柄，dispose 时取消，避免重试中的源流泄漏
     let current_sub = Ref::Ref(Subscription::empty())
+    // 退避延迟上限（毫秒）。既兜住「now + delay」的 Int64 溢出，也避免
+    // 指数增长到无意义的天文数字。
+    let max_delay_ms : Int64 = 1000000000000L
     let try_subscribe : () -> Unit = fn() {
       if done.val {
         return
@@ -188,8 +191,21 @@ pub fn[T, E] Observable::retry_with_backoff_on(
       current_sub.val = source_fn({
         next,
         error: fn(_e : E) {
-          let shift = 1 << attempts.val
-          let delay = initial_ms * Int64::from_int(shift)
+          // 指数退避：2^n 倍初始值。两个边界必须夹住：
+          // ① 指数封顶 30 —— 旧实现直接用 `1 << attempts`，Int32 位移在
+          //    attempts=31 时回绕成 -2147483648（`1 << 31`），延迟变**负数**，
+          //    定时器到期时刻落在过去 ⇒ 下一次 advance 立刻再重试，退避退化
+          //    成重试风暴（CPU 空转），且此后每 32 次循环一次；
+          // ② 乘法饱和 —— initial_ms 很大时 `initial * 2^n` 会回绕/溢出。
+          let shift = if attempts.val > 30 { 30 } else { attempts.val }
+          let mult : Int64 = 1L << shift
+          let delay = if initial_ms <= 0L {
+            0L
+          } else if initial_ms > max_delay_ms / mult {
+            max_delay_ms
+          } else {
+            initial_ms * mult
+          }
           attempts.val = attempts.val + 1
           let handle = clock.set_timer(delay, fn() { (try_ref.val)() })
           timers.val.push(handle)
@@ -200,7 +216,7 @@ pub fn[T, E] Observable::retry_with_backoff_on(
             complete()
           }
         },
-        interrupt: Ref::Ref(None),
+        interrupt: downstream.interrupt,
       })
     }
     try_ref.val = try_subscribe
@@ -240,7 +256,7 @@ pub fn[T, E] Observable::catch_error(
             next,
             error,
             complete,
-            interrupt: Ref::Ref(None),
+            interrupt: downstream.interrupt,
           })
           fallback_sub.val = sub
         }
@@ -251,7 +267,7 @@ pub fn[T, E] Observable::catch_error(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       done.val = true
@@ -290,7 +306,7 @@ pub fn[T, E] Observable::on_error_return(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       done.val = true
@@ -325,7 +341,7 @@ pub fn[T, E] Observable::on_error_resume_next(
             next,
             error,
             complete,
-            interrupt: Ref::Ref(None),
+            interrupt: downstream.interrupt,
           })
           resume_sub.val = sub
         }
@@ -336,7 +352,7 @@ pub fn[T, E] Observable::on_error_resume_next(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       done.val = true
@@ -437,7 +453,7 @@ pub fn[T, E] Observable::circuit_breaker_on(
         }
       },
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)

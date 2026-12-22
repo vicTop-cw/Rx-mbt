@@ -43,10 +43,14 @@ pub fn fs_write_atomic(
 ```
 
 **实现要点**：
-- 自动创建不存在的父目录
+- **递归**创建不存在的父目录（等价 js 轨 `mkdirSync(dirname, {recursive:true})`；
+  旧 native 实现只建最后一层，多级父目录缺失时直接 `FS_ERR_IO`，见台账 BUG-12）
 - 先写入临时文件（.tmp 后缀），再原子重命名
 - Windows 使用 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` 保证原子覆盖
 - POSIX 使用 `rename()` 系统调用
+- rename 失败时**两个平台都**清理 `.tmp`（旧 Windows 分支直接返回，留下残留，见 BUG-13）
+- 失败路径上 `.tmp` 宽字符路径在 `_wremove` 之后才释放（旧实现先 `free` 再
+  `_wremove`，是 use-after-free，见 BUG-13）
 
 **原子性保证**：
 - 写操作要么完全成功，要么完全失败
@@ -65,8 +69,10 @@ pub fn fs_list_rhop(dir : String) -> Result[Array[String], FsError]
 **实现要点**：
 - 返回 JSON 数组格式的文件名列表
 - 自动过滤 .rhop.tmp 临时文件
+- **只列普通文件**：以 `.rhop` 结尾的**目录**/符号链接不计入（对齐 js 轨
+  `d.isFile()`；旧 native 实现只按后缀匹配，目录会被当成待消费信封，见 BUG-18）
 - Windows 使用 FindFirstFileW/FindNextFileW
-- POSIX 使用 opendir/readdir
+- POSIX 使用 opendir/readdir（`DT_UNKNOWN` 时退到 `stat` 判类型）
 
 #### 1.1.4 文件状态（fs_stat）
 
@@ -230,6 +236,13 @@ rhop/
 - 使用 watch_file 监控单文件
 - 快照 diff 算法检测变化
 
+**native 侧停止契约（BUG-22b 收口）**：`moonbit_watch_stop` 置停止事件后用
+`CancelSynchronousIo` 打断**同步** `ReadDirectoryChangesW`，并采用「有限轮
+Cancel + 短等」（40×50ms ≈ 2s 预算）覆盖「线程正处于解析/派发事件、此刻没有
+在途 I/O」的窗口；线程循环在每轮进入阻塞读**之前**也检查一次停止事件。单发
+Cancel 时该窗口会让 stop 等满 2s 超时、线程泄漏，并使本进程后续的 start 因
+「宁可不启动」分支全部放弃（watcher 永久失效）。
+
 ---
 
 ## 4. 优缺点分析
@@ -301,8 +314,13 @@ rhop/
 **所有权注解**：
 ```moonbit
 #borrow(path)        # C 只读，不存储引用
-#owned(content)      # 所有权转移，C 必须 decref
+#borrow(content)     # 同上：C 从不 decref，入参一律借用
 ```
+
+> 口径纠正（BUG-16）：这四个入参曾经标成 `#owned(...)`（=所有权转移给 C、
+> 由 C 负责 `moonbit_decref`），但 `fs_native_stubs.c` 全程只读、从不 decref
+> ⇒ 契约与实现相反，每次调用泄漏一个 Bytes。现统一为 `#borrow(...)`，与
+> `rhop/rhop_fs_native.mbt` 调同一批 C 符号时的口径一致。
 
 **错误码约定**：
 ```c
@@ -329,12 +347,12 @@ rhop/
 ### 6.3 原子写流程
 
 ```
-1. 创建父目录（如果不存在）
+1. 递归创建父目录（缺多级也能建，对齐 js 轨）
 2. 写入临时文件：path + ".tmp"
 3. 原子重命名：tmp → target
    - Windows: MoveFileExW(MOVEFILE_REPLACE_EXISTING)
    - POSIX: rename()
-4. 失败时清理临时文件
+4. 失败时清理临时文件（两个平台一致；清理完才释放宽字符路径缓冲）
 ```
 
 ---
@@ -345,12 +363,13 @@ rhop/
 
 | 测试文件 | 覆盖内容 | 状态 |
 |----------|----------|------|
-| fs_native_wbtest.mbt | 读/写/列目录/stat 四原语 | ✅ 通过 |
+| fs_native_wbtest.mbt | 读/写/列目录/stat 四原语 + BUG-12/13/18 三把回归锁（多级父目录递归创建、rename 失败不留 `.tmp`、列出时跳过同名目录） | ✅ 通过 |
 | rhop_native_wbtest.mbt | rhop_send 原子写、覆盖已存在文件 | ✅ 通过 |
 
 ### 7.2 集成测试
 
-- 全项目测试：645/646 通过（1 个失败与 fs 原语无关）
+- 全项目测试（巡检基线 2026-12-17）：js 901 例 / native 690 例 / wasm 645 例，
+  0 failed（各 7 skip）
 - rhop native 白盒测试：2/2 通过
 - 编译检查：0 errors
 
@@ -359,7 +378,8 @@ rhop/
 ## 8. 后续优化方向
 
 1. **事件驱动监控**：引入 inotify/ReadDirectoryChangesW，降低轮询延迟
-2. **路径长度限制**：使用动态分配替代固定缓冲区
+2. **路径长度限制**：watcher 侧 UTF-8 路径已改为按真实长度动态分配（BUG-15），
+   fs 四原语的**入参**仍是 1024 字节栈缓冲（超长路径返回 NotFound/Io，不是崩溃）
 3. **错误恢复**：添加重试机制和错误上报
 4. **性能优化**：使用内存映射文件（mmap）提升大文件读取性能
 5. **跨平台抽象**：统一 Windows/POSIX 路径处理逻辑

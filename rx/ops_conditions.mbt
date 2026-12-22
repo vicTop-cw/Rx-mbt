@@ -18,6 +18,8 @@ pub fn[T, E] Observable::every(
     let done = Ref::Ref(false)
     let stopped = Ref::Ref(false)
     let source_sub = Ref::Ref(Subscription::empty())
+    // 中断通道：谓词失败后同步无限源只能靠它跳出循环（异步源退回 dispose）。
+    let interrupt = Ref::Ref(None)
     source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val {
@@ -25,8 +27,11 @@ pub fn[T, E] Observable::every(
             stopped.val = true
             done.val = true
             next(false)
-            // 提前终止：取消上游，避免热流继续泄漏
-            source_sub.val.dispose()
+            // 提前终止：取消上游，避免热流/无限同步源继续跑
+            match interrupt.val {
+              Some(interrupt_fn) => interrupt_fn()
+              None => source_sub.val.dispose()
+            }
             complete()
           }
         }
@@ -46,7 +51,7 @@ pub fn[T, E] Observable::every(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -72,6 +77,8 @@ pub fn[T, E] Observable::some(
     let done = Ref::Ref(false)
     let stopped = Ref::Ref(false)
     let source_sub = Ref::Ref(Subscription::empty())
+    // 中断通道：命中后同步无限源只能靠它跳出循环（异步源退回 dispose）。
+    let interrupt = Ref::Ref(None)
     source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val {
@@ -79,8 +86,11 @@ pub fn[T, E] Observable::some(
             stopped.val = true
             done.val = true
             next(true)
-            // 提前终止：取消上游，避免热流继续泄漏
-            source_sub.val.dispose()
+            // 提前终止：取消上游，避免热流/无限同步源继续跑
+            match interrupt.val {
+              Some(interrupt_fn) => interrupt_fn()
+              None => source_sub.val.dispose()
+            }
             complete()
           }
         }
@@ -100,7 +110,7 @@ pub fn[T, E] Observable::some(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -126,6 +136,8 @@ pub fn[T, E] Observable::find(
     let found = Ref::Ref(false)
     let stopped = Ref::Ref(false)
     let source_sub = Ref::Ref(Subscription::empty())
+    // 中断通道：命中后同步无限源只能靠它跳出循环（异步源退回 dispose）。
+    let interrupt = Ref::Ref(None)
     source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val && !found.val {
@@ -133,9 +145,12 @@ pub fn[T, E] Observable::find(
             found.val = true
             stopped.val = true
             next(v)
-            // 找到后立即取消上游，避免热流继续泄漏
-            source_sub.val.dispose()
             complete()
+            // 找到后立即取消上游，避免热流/无限同步源继续跑
+            match interrupt.val {
+              Some(interrupt_fn) => interrupt_fn()
+              None => source_sub.val.dispose()
+            }
           }
         }
       },
@@ -151,7 +166,7 @@ pub fn[T, E] Observable::find(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -178,6 +193,8 @@ pub fn[T, E] Observable::find_index(
     let found = Ref::Ref(false)
     let stopped = Ref::Ref(false)
     let source_sub = Ref::Ref(Subscription::empty())
+    // 中断通道：命中后同步无限源只能靠它跳出循环（异步源退回 dispose）。
+    let interrupt = Ref::Ref(None)
     source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val && !found.val {
@@ -185,9 +202,12 @@ pub fn[T, E] Observable::find_index(
             found.val = true
             stopped.val = true
             next(idx.val)
-            // 找到后立即取消上游，避免热流继续泄漏
-            source_sub.val.dispose()
             complete()
+            // 找到后立即取消上游，避免热流/无限同步源继续跑
+            match interrupt.val {
+              Some(interrupt_fn) => interrupt_fn()
+              None => source_sub.val.dispose()
+            }
           } else {
             idx.val = idx.val + 1L
           }
@@ -208,7 +228,7 @@ pub fn[T, E] Observable::find_index(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -219,7 +239,11 @@ pub fn[T, E] Observable::find_index(
 }
 
 ///|
-/// is_empty：流没有任何值时发 true，否则发 false
+/// is_empty：流没有任何值时发 true，否则发 false。
+///
+/// 首个值到达即结论已定（false），必须**立刻停止消费上游**：旧实现只翻转标志位、
+/// 一路读到底，对同步无限源（iterate / repeat_infinite / cycle / unfoldr）就是
+/// 订阅永不返回的 100% CPU 空转——与 every / some / find 的早停收口分叉。
 pub fn[T, E] Observable::is_empty(
   self : Observable[T, E],
 ) -> Observable[Bool, E] {
@@ -231,14 +255,41 @@ pub fn[T, E] Observable::is_empty(
     let error = downstream.error
     let complete = downstream.complete
     let empty = Ref::Ref(true)
-    source_fn({
-      next: fn(_ : T) { empty.val = false },
-      error,
-      complete: fn() {
-        next(empty.val)
-        complete()
+    let stopped = Ref::Ref(false)
+    let source_sub = Ref::Ref(Subscription::empty())
+    // 中断通道：首个值即判非空，同步无限源只能靠它跳出 while 循环（异步源退回 dispose）。
+    let interrupt = Ref::Ref(None)
+    source_sub.val = source_fn({
+      next: fn(_ : T) {
+        if !stopped.val {
+          stopped.val = true
+          empty.val = false
+          next(false)
+          match interrupt.val {
+            Some(interrupt_fn) => interrupt_fn()
+            None => source_sub.val.dispose()
+          }
+          complete()
+        }
       },
-      interrupt: Ref::Ref(None),
+      error: fn(e : E) {
+        if !stopped.val {
+          stopped.val = true
+          error(e)
+        }
+      },
+      complete: fn() {
+        if !stopped.val {
+          stopped.val = true
+          next(empty.val)
+          complete()
+        }
+      },
+      interrupt,
+    })
+    Subscription::new(fn() {
+      stopped.val = true
+      source_sub.val.dispose()
     })
   }
   Observable::new(subscribe_fn)

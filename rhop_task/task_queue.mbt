@@ -121,12 +121,27 @@ fn TaskQueue::unseal(self : TaskQueue, text : String) -> Result[Json, String] {
             None => Ok(Json::null())
           }
         }
-        // 解密失败：如果原文本身是合法 JSON（明文形态），继续按明文解析
-        if r.reason == "MALFORMED" || r.reason == "NOT_JSON" {
-          // fallthrough 到明文解析
+        // 只有 MALFORMED（不是 fernet 信封：v/alg/ct 不成立）才回落明文解析
+        // —— 普通明文 JSON 也可能带一个 "alg" 键。
+        // BAD_TOKEN（密文被篡改/密钥不符）与 NOT_JSON（解密成功但明文不是 JSON）
+        // 必须 Err：旧实现无条件 fallthrough，会把 fernet 信封**本身**当载荷返回，
+        // 等于把「解不开的密文」静默降级成明文对象。
+        if r.reason != "MALFORMED" {
+          return Err(
+            "rhop_task: 载荷是密文但解密失败（reason=" +
+            r.reason +
+            "）",
+          )
         }
       }
-      None => ()
+      None =>
+        // 无密钥：只有在强信封特征（alg=fernet 且带 ct）时才判为密文并 Err；
+        // 否则仍允许明文 JSON 里恰好有 "alg" 键。
+        if trimmed.contains("\"fernet\"") && trimmed.contains("\"ct\"") {
+          return Err(
+            "rhop_task: 载荷是密文，但当前没有主密钥（crypto=None）",
+          )
+        }
     }
   }
   let j = @json.parse(trimmed) catch {
@@ -147,6 +162,15 @@ pub fn TaskQueue::submit(
 ) -> Result[Int32, String] {
   let prepared : Array[TaskRecord] = []
   for r in records {
+    // 提交边界必须校验记录：`TaskRecord::validate` 此前全仓零调用（死代码），
+    // 于是 timeout_min=0 / Inf、retry_count>max_retries 之类非法记录直接落库。
+    // 后果不是「字段难看」而是语义失效：claim_next 用 `timeout_min*60` 算租约，
+    // Inf 会让 iso_add_seconds 产出 Int64 上限的 expire_time（锁永不回收），
+    // 0 则让租约瞬间过期（任务被反复回收重派）。
+    match r.validate() {
+      Ok(_) => ()
+      Err(e) => return Err("提交任务被拒（记录不合法）: " + e)
+    }
     let mut rec = r
     // 只在调用方没显式给 payload_enc 时自动封包
     if rec.payload_enc is None && !(r.value is Null) {
@@ -207,37 +231,71 @@ pub fn TaskQueue::mark_running(
 }
 
 ///|
+/// 按 **UTF-8 字节**预算截取文本头部（结果截断专用）。
+///
+/// 为什么不能直接用 `String::length()` + `get_view`：
+/// - `length()` 是 UTF-16 码元数，而字段名叫 `result_max_bytes` —— CJK 文本
+///   1 码元 3 字节，按码元判会把「2000 字节」预算放宽到最多 6000 字节，
+///   库行/链路预算形同虚设；
+/// - 码元不代表字节边界：预算恰好落在代理对中间时 `get_view` 返回 None，
+///   旧实现回落成**整段明文**塞进「截断摘要」，超限保护彻底失效。
+/// 这里先编码成 UTF-8 字节再按字节裁，回退到字符边界（续字节 `10xxxxxx`）后解码。
+fn truncate_utf8_head(text : String, max_bytes : Int32) -> String {
+  if max_bytes <= 0 {
+    return ""
+  }
+  let bytes = @rp.bytes_of_utf8(text)
+  if bytes.length() <= max_bytes {
+    return text
+  }
+  let mut cut = max_bytes
+  // 回退掉被切断的多字节字符：UTF-8 续字节形如 10xxxxxx。
+  while cut > 0 && (bytes[cut].to_uint() & 0xC0) == 0x80 {
+    cut = cut - 1
+  }
+  let out : FixedArray[Byte] = FixedArray::make(cut, b'\x00')
+  for i in 0..<cut {
+    out[i] = bytes[i]
+  }
+  @rp.utf8_text(Bytes::from_array(out))
+}
+
+///|
 /// 结果编码：按 `encrypt_result` 与 `result_max_bytes` 处理，返回写入 back_info 的文本。
+///
+/// **截断必须在明文侧做**：若开了 `encrypt_result`，先截断的是密文（Fernet 信封）
+/// 就会把信封切坏——`decrypt_verify` 从此一律 BAD_TOKEN，调用方既拿不到结果也
+/// 读不到 `truncated` 标记，等于「静默丢结果」。故顺序固定为
+/// 「明文 → 判超限 → 截断（或包装成截断摘要）→ 再按需封包」。
 fn TaskQueue::encode_result(self : TaskQueue, result : Json) -> String {
   let plain = Json::stringify(result)
-  let payload = if self.encrypt_result {
-    let (sealed_, _ok) = self.seal(plain)
-    sealed_
-  } else {
-    plain
-  }
-  // 截断（按 UTF-8 字节数，保守用字符近似 + 明确标记）
-  if payload.length() > self.result_max_bytes {
-    let head = match payload.get_view(start=0, end=self.result_max_bytes) {
-      Some(v) => v.to_owned()
-      None => payload
-    }
+  // 预算按 UTF-8 字节判、按字节裁（C3 ③ 口径 `result_max_bytes` 的字面含义）。
+  let plain_bytes = @rp.bytes_of_utf8(plain).length()
+  let payload = if plain_bytes > self.result_max_bytes {
+    let head = truncate_utf8_head(plain, self.result_max_bytes)
     // C3 ③：键名与 vools `_shrink_result_to_bytes` 对齐（`truncated` + `truncate_hint`），
-    // 便于 Python 侧消费方用同一判据识别截断；另保留 result_head/result_chars 作为诊断补充。
-    // 与 vools 的差异（已文档化）：vools 是两阶段（先裁 stdout/stderr 到 2000 字符，
-    // 仍超预算再退化成紧凑摘要）；本实现是单阶段「head 截断」，语义等效、粒度更粗。
-    return Json::stringify(
+    // 便于 Python 侧消费方用同一判据识别截断；另保留 result_head/result_chars/result_bytes
+    // 作为诊断补充（result_bytes 是 UTF-8 字节数，result_chars 是 UTF-16 码元数）。
+    Json::stringify(
       Json::object({
         "truncated": Json::boolean(true),
         "truncate_hint": Json::string(
           "结果超过 result_max_bytes，已截断；大结果请写文件并用 payload 里的引用路径回传。",
         ),
-        "result_chars": Json::number(payload.length().to_double()),
+        "result_chars": Json::number(plain.length().to_double()),
+        "result_bytes": Json::number(plain_bytes.to_double()),
         "result_head": Json::string(head),
       }),
     )
+  } else {
+    plain
   }
-  payload
+  if self.encrypt_result {
+    let (sealed_, _ok) = self.seal(payload)
+    sealed_
+  } else {
+    payload
+  }
 }
 
 ///|
@@ -288,6 +346,9 @@ pub fn TaskQueue::mark_failed(
 /// 请求取消：置 cancel_requested；若任务还没开跑（PENDING/RETRY_PENDING）直接转 CANCELLED。
 ///
 /// 已在 RUNNING 的任务只打标记，由 worker 在安全点自行终止（与 vools 一致）。
+/// **终态（COMPLETED/FAILED/CANCELLED）一律 Err**：旧实现落到 `_` 分支只打
+/// `cancel_requested` 就返回 Ok(true)，对一条永远不会再跑的任务「取消成功」
+/// 是假承诺（调用方据此以为已取消，实际什么都没发生）。
 pub fn TaskQueue::cancel(
   self : TaskQueue,
   task_name : String,
@@ -311,14 +372,23 @@ pub fn TaskQueue::cancel(
         }),
         now,
       )
-    _ =>
+    Locked | Running =>
       // LOCKED / RUNNING：只打标记
       self.store.set_cancel_requested(task_name, true, now)
+    Completed | Failed | Cancelled =>
+      Err(
+        "取消失败: 任务 \{task_name} 已处于终态 \{rec.state.to_string()}，不可取消",
+      )
   }
 }
 
 ///|
 /// 失败重试：FAILED → RETRY_PENDING（计 retry_count，超过 max_retries 返回 Ok(false)）。
+///
+/// **状态门禁**：只有 FAILED 才能重试。旧实现只判 `retry_count < max_retries`，
+/// 随后用 `force=true` 调 set_state，绕过流转校验 ⇒ COMPLETED / CANCELLED 这类
+/// 终态任务也会被改成 RETRY_PENDING（已交付的结果被重复领取、已取消的任务被
+/// 复活）。非 FAILED 一律可诊断 Err，且不改库。
 pub fn TaskQueue::retry_failed(
   self : TaskQueue,
   task_name : String,
@@ -328,6 +398,11 @@ pub fn TaskQueue::retry_failed(
     Err(e) => return Err(e)
     Ok(None) => return Err("任务不存在: " + task_name)
     Ok(Some(v)) => v
+  }
+  if rec.state != TaskState::Failed {
+    return Err(
+      "重试失败: 任务 \{task_name} 当前状态 \{rec.state.to_string()}，只有 FAILED 才可重试",
+    )
   }
   if rec.retry_count >= rec.max_retries {
     return Ok(false)

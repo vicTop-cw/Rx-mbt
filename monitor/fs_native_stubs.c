@@ -31,10 +31,85 @@
   #define PLATFORM_POSIX   0
 #else
   #include <sys/stat.h>
+  #include <sys/types.h>
   #include <dirent.h>
   #include <unistd.h>
+  #include <errno.h>
   #define PLATFORM_WINDOWS 0
   #define PLATFORM_POSIX   1
+#endif
+
+// ---------------------------------------------------------------------------
+// 递归建父目录（BUG-12）
+//
+// 契约：js 轨 `fs_write_atomic` 等价于 `fs.mkdirSync(dirname(path), {recursive:true})`
+// —— 多级父目录缺失也能写。旧 native 实现只建**最后一层**（单次
+// CreateDirectoryW / mkdir），父目录缺两级以上直接 FS_ERR_IO，两轨行为分叉。
+//
+// 「已存在」不算失败：中间层可能已存在（含盘符根 "C:/"、UNC 共享根这类
+// 无法/无需 CreateDirectory 的前缀）——失败后再 stat 一次确认它确实是目录。
+// ---------------------------------------------------------------------------
+#if PLATFORM_WINDOWS
+static int mkdir_p_wide(const wchar_t *wdir) {
+  size_t n = wcslen(wdir);
+  if (n == 0 || n >= 1024) return -1;
+  wchar_t buf[1024];
+  wmemcpy(buf, wdir, n + 1);
+  for (size_t i = 1; i < n; i++) {
+    if (buf[i] != L'/' && buf[i] != L'\\') continue;
+    // 连续分隔符（含 UNC 前导 "\\\\"）不单独成层
+    if (buf[i - 1] == L'/' || buf[i - 1] == L'\\') continue;
+    // "C:\\" 这种盘符根不单独建（CreateDirectoryW("C:") 会落到盘符 CWD）
+    if (i == 2 && buf[1] == L':') continue;
+    wchar_t saved = buf[i];
+    buf[i] = L'\0';
+    if (!CreateDirectoryW(buf, NULL)) {
+      DWORD err = GetLastError();
+      if (err != ERROR_ALREADY_EXISTS) {
+        DWORD attrs = GetFileAttributesW(buf);
+        if (attrs == INVALID_FILE_ATTRIBUTES ||
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+          return -1;
+        }
+      }
+    }
+    buf[i] = saved;
+  }
+  if (!CreateDirectoryW(buf, NULL)) {
+    DWORD err = GetLastError();
+    if (err != ERROR_ALREADY_EXISTS) {
+      DWORD attrs = GetFileAttributesW(buf);
+      if (attrs == INVALID_FILE_ATTRIBUTES ||
+          (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return -1;
+      }
+    }
+  }
+  return 0;
+}
+#else
+static int mkdir_p_posix(const char *dir) {
+  size_t n = strlen(dir);
+  if (n == 0 || n >= 1024) return -1;
+  char buf[1024];
+  memcpy(buf, dir, n + 1);
+  for (size_t i = 1; i < n; i++) {
+    if (buf[i] != '/') continue;
+    if (buf[i - 1] == '/') continue;  // 连续分隔符不单独成层（含前导 "//"）
+    char saved = buf[i];
+    buf[i] = '\0';
+    if (mkdir(buf, 0755) != 0 && errno != EEXIST) {
+      struct stat st;
+      if (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+    }
+    buf[i] = saved;
+  }
+  if (mkdir(buf, 0755) != 0 && errno != EEXIST) {
+    struct stat st;
+    if (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+  }
+  return 0;
+}
 #endif
 
 // ---------------------------------------------------------------------------
@@ -96,9 +171,12 @@ moonbit_bytes_t moonbit_fs_read_text(moonbit_bytes_t path) {
   size_t bytes_read = fread(result, 1, file_size, f);
   fclose(f);
 
+  // BUG-20：短读（读到的字节少于 stat/ftell 报告的大小）说明读过程出错。
+  // 旧实现把零初始化的剩余部分原样返回 ⇒ 上层拿到「内容 + 一串 \\0」的
+  // 伪数据（且 length 与真实内容不符）。这里直接返回空字节把失败上抛，
+  // MoonBit 侧再用「空读 + stat 非空」判定为 Err(Io)。
   if ((long)bytes_read != file_size) {
-    // 部分读取：截断结果
-    (void)bytes_read;
+    return moonbit_make_bytes(0, 0);
   }
   return result;
 #else
@@ -126,8 +204,9 @@ moonbit_bytes_t moonbit_fs_read_text(moonbit_bytes_t path) {
   size_t bytes_read = fread(result, 1, file_size, f);
   fclose(f);
 
+  // BUG-20：同 Windows 分支，短读返回空字节表示失败（见上）。
   if ((long)bytes_read != file_size) {
-    (void)bytes_read;
+    return moonbit_make_bytes(0, 0);
   }
   return result;
 #endif
@@ -162,13 +241,7 @@ int32_t moonbit_fs_write_atomic(moonbit_bytes_t path, moonbit_bytes_t content) {
     return FS_ERR_IO;
   }
 
-  // 确保父目录存在
-  char dir_path[1024];
-  int dir_len = snprintf(dir_path, sizeof(dir_path), "%s", path_buf);
-  if (dir_len <= 0 || (size_t)dir_len >= sizeof(dir_path)) {
-    return FS_ERR_IO;
-  }
-  // 找最后一个分隔符
+  // 确保父目录存在（递归，对齐 js 轨 mkdirSync recursive —— BUG-12）
   char *last_sep = NULL;
   for (int i = path_len - 1; i >= 0; i--) {
     if (path_buf[i] == '/' || path_buf[i] == '\\') {
@@ -185,35 +258,17 @@ int32_t moonbit_fs_write_atomic(moonbit_bytes_t path, moonbit_bytes_t content) {
       parent_dir[dlen] = '\0';
 
 #if PLATFORM_WINDOWS
-      // Windows: 创建目录（如果已存在则忽略错误）
-      HANDLE h = CreateDirectoryW(NULL, NULL); // 占位，下面用宽字符
-      (void)h;
       int wide_len = MultiByteToWideChar(CP_UTF8, 0, parent_dir, dlen, NULL, 0);
-      if (wide_len > 0) {
-        wchar_t *wd = (wchar_t *)malloc((wide_len + 1) * sizeof(wchar_t));
-        if (wd) {
-          MultiByteToWideChar(CP_UTF8, 0, parent_dir, dlen, wd, wide_len);
-          wd[wide_len] = L'\0';
-          if (!CreateDirectoryW(wd, NULL)) {
-            DWORD err = GetLastError();
-            if (err != ERROR_ALREADY_EXISTS) {
-              free(wd);
-              return FS_ERR_IO;
-            }
-          }
-          free(wd);
-        } else {
-          return FS_ERR_NOMEM;
-        }
-      }
+      if (wide_len <= 0) return FS_ERR_IO;
+      wchar_t *wd = (wchar_t *)malloc((wide_len + 1) * sizeof(wchar_t));
+      if (!wd) return FS_ERR_NOMEM;
+      MultiByteToWideChar(CP_UTF8, 0, parent_dir, dlen, wd, wide_len);
+      wd[wide_len] = L'\0';
+      int mk = mkdir_p_wide(wd);
+      free(wd);
+      if (mk != 0) return FS_ERR_IO;
 #else
-      // POSIX: mkdir -p 风格（单层）
-      struct stat st;
-      if (stat(parent_dir, &st) != 0) {
-        if (mkdir(parent_dir, 0755) != 0 && errno != EEXIST) {
-          return FS_ERR_IO;
-        }
-      }
+      if (mkdir_p_posix(parent_dir) != 0) return FS_ERR_IO;
 #endif
     }
   }
@@ -221,14 +276,15 @@ int32_t moonbit_fs_write_atomic(moonbit_bytes_t path, moonbit_bytes_t content) {
   // 写临时文件
 #if PLATFORM_WINDOWS
   int wide_tmp_len = MultiByteToWideChar(CP_UTF8, 0, tmp_buf, tmp_len, NULL, 0);
+  if (wide_tmp_len <= 0) return FS_ERR_IO;
   wchar_t *wide_tmp = (wchar_t *)malloc((wide_tmp_len + 1) * sizeof(wchar_t));
   if (!wide_tmp) return FS_ERR_NOMEM;
   MultiByteToWideChar(CP_UTF8, 0, tmp_buf, tmp_len, wide_tmp, wide_tmp_len);
   wide_tmp[wide_tmp_len] = L'\0';
 
   FILE *f = _wfopen(wide_tmp, L"wb");
-  free(wide_tmp);
   if (!f) {
+    free(wide_tmp);
     return FS_ERR_IO;
   }
 
@@ -236,7 +292,12 @@ int32_t moonbit_fs_write_atomic(moonbit_bytes_t path, moonbit_bytes_t content) {
     size_t written = fwrite(content_str, 1, content_len, f);
     if ((int32_t)written != content_len) {
       fclose(f);
-      _wremove(wide_tmp); // 清理失败的临时文件
+      // 清理失败的临时文件。
+      // BUG-13 修复：旧实现在 _wfopen 之后立刻 free(wide_tmp)，这里再 _wremove
+      // 就是对已释放内存的解引用（use-after-free，内存安全缺陷）。
+      // 现在把释放统一放到函数出口，_wremove 期间 wide_tmp 始终有效。
+      _wremove(wide_tmp);
+      free(wide_tmp);
       return FS_ERR_IO;
     }
   }
@@ -244,24 +305,31 @@ int32_t moonbit_fs_write_atomic(moonbit_bytes_t path, moonbit_bytes_t content) {
 
   // 原子 rename: MoveFileExW(MOVEFILE_REPLACE_EXISTING)
   int wide_path_len = MultiByteToWideChar(CP_UTF8, 0, path_buf, path_len, NULL, 0);
+  if (wide_path_len <= 0) {
+    _wremove(wide_tmp);
+    free(wide_tmp);
+    return FS_ERR_IO;
+  }
   wchar_t *wide_path = (wchar_t *)malloc((wide_path_len + 1) * sizeof(wchar_t));
-  if (!wide_path) return FS_ERR_NOMEM;
+  if (!wide_path) {
+    _wremove(wide_tmp);
+    free(wide_tmp);
+    return FS_ERR_NOMEM;
+  }
   MultiByteToWideChar(CP_UTF8, 0, path_buf, path_len, wide_path, wide_path_len);
   wide_path[wide_path_len] = L'\0';
 
-  // 重新构造宽字符 tmp 路径
-  int wide_tmp2_len = MultiByteToWideChar(CP_UTF8, 0, tmp_buf, tmp_len, NULL, 0);
-  wchar_t *wide_tmp2 = (wchar_t *)malloc((wide_tmp2_len + 1) * sizeof(wchar_t));
-  if (!wide_tmp2) { free(wide_path); return FS_ERR_NOMEM; }
-  MultiByteToWideChar(CP_UTF8, 0, tmp_buf, tmp_len, wide_tmp2, wide_tmp2_len);
-  wide_tmp2[wide_tmp2_len] = L'\0';
-
-  BOOL ok = MoveFileExW(wide_tmp2, wide_path, MOVEFILE_REPLACE_EXISTING);
+  // 复用同一份宽字符 tmp 路径（旧实现又造了一份 wide_tmp2，纯冗余）
+  BOOL ok = MoveFileExW(wide_tmp, wide_path, MOVEFILE_REPLACE_EXISTING);
   free(wide_path);
-  free(wide_tmp2);
   if (!ok) {
+    // BUG-13：rename 失败必须清掉 .tmp —— 旧 Windows 分支直接返回，
+    // 留下 `<path>.tmp` 残留（POSIX 分支则 unlink，两平台行为分叉）。
+    _wremove(wide_tmp);
+    free(wide_tmp);
     return FS_ERR_IO;
   }
+  free(wide_tmp);
   return FS_OK;
 #else
   // POSIX
@@ -397,6 +465,10 @@ moonbit_bytes_t moonbit_fs_list_rhop(moonbit_bytes_t dir) {
       const wchar_t *fname = find_data.cFileName;
       int fname_len = (int)wcslen(fname);
       if (fname_len < 5) continue;  // 跳过 "." 和 ".."
+      // BUG-18：只收普通文件（对齐 js 轨 `d.isFile()`）。FindFirstFileW 的
+      // "*.rhop" 通配同样会命中**目录**，而目录没有任何可读内容 —— 消费者
+      // 把它当信封读必然失败。
+      if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
       // 排除 .rhop.tmp
       if (fname_len >= 9 && wcscmp(fname + fname_len - 9, L".rhop.tmp") == 0) continue;
       // 只保留 .rhop 后缀
@@ -427,6 +499,16 @@ moonbit_bytes_t moonbit_fs_list_rhop(moonbit_bytes_t dir) {
       const char *fname = entry->d_name;
       int fname_len = (int)strlen(fname);
       if (fname_len < 5) continue;  // 跳过 "." 和 ".."
+      // BUG-18：只收普通文件（对齐 js 轨 `d.isFile()`）；目录/符号链接跳过。
+      // DT_UNKNOWN 的文件系统上退到 stat 判类型。
+      if (entry->d_type == DT_DIR || entry->d_type == DT_LNK) continue;
+      if (entry->d_type == DT_UNKNOWN) {
+        char probe[2048];
+        int probe_len = snprintf(probe, sizeof(probe), "%s/%s", dir_path, fname);
+        if (probe_len <= 0 || (size_t)probe_len >= sizeof(probe)) continue;
+        struct stat st;
+        if (stat(probe, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+      }
       // 排除 .rhop.tmp
       if (fname_len >= 9 && strcmp(fname + fname_len - 9, ".rhop.tmp") == 0) continue;
       // 只保留 .rhop 后缀
@@ -488,22 +570,16 @@ int32_t moonbit_fs_stat(moonbit_bytes_t path, moonbit_bytes_t mtime_ns, moonbit_
   MultiByteToWideChar(CP_UTF8, 0, path_str, path_len, wide_path, wide_len);
   wide_path[wide_len] = L'\0';
 
-  FILETIME creation, access, modification;
-  WIN32_FILE_ATTRIBUTE_DATA fad;
-  BOOL ok = GetFileAttributesExW(wide_path, GetFileExInfoStandard, &fad);
-  if (!ok) {
-    free(wide_path);
-    return FS_ERR_NOTFOUND;
-  }
-  // 从 fad 获取 FILETIME
-  ok = GetFileTime(NULL, &creation, &access, &modification);
-  (void)ok;
-  (void)creation;
-  (void)access;
-
-  // 使用 fad 的修改时间
-  // WIN32_FILE_ATTRIBUTE_DATA 没有 FILETIME，需要用 BY_HANDLE_FILE_INFORMATION
-  HANDLE hFile = CreateFileW(wide_path, 0, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+  // BUG-14 清理：删掉无效的 GetFileTime(NULL, ...) 占位调用
+  // （hFile=NULL 恒失败，返回值全被 (void) 丢弃；真实时间来自下面的
+  //  BY_HANDLE_FILE_INFORMATION），以及同样只是占位的 GetFileAttributesExW
+  // 预检 —— CreateFileW 失败时已给出同样的 NotFound 结论。
+  HANDLE hFile = CreateFileW(
+      wide_path, 0, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+      // BUG-19：缺 FILE_FLAG_BACKUP_SEMANTICS 时 CreateFileW 打开**目录**恒失败
+      // （ERROR_ACCESS_DENIED）→ 存在的目录被误报 NotFound，与 POSIX 轨
+      // （stat 对目录成功）分叉。该标志只影响目录句柄，普通文件行为不变。
+      FILE_FLAG_BACKUP_SEMANTICS, NULL);
   if (hFile == INVALID_HANDLE_VALUE) {
     free(wide_path);
     return FS_ERR_NOTFOUND;
@@ -540,6 +616,42 @@ int32_t moonbit_fs_stat(moonbit_bytes_t path, moonbit_bytes_t mtime_ns, moonbit_
   *(int64_t *)mtime_ns = mtime;
   *(int64_t *)size = (int64_t)st.st_size;
   return FS_OK;
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// fs_is_dir: 路径是否为目录（1 是 / 0 否，含不存在与无法访问）
+// ---------------------------------------------------------------------------
+MOONBIT_FFI_EXPORT
+int32_t moonbit_fs_is_dir(moonbit_bytes_t path) {
+  const char *path_str = (const char *)path;
+  int32_t path_len = Moonbit_array_length(path);
+  char path_buf[1024];
+
+  if (!path_str || path_len <= 0) {
+    return 0;
+  }
+  if (path_len >= 1000) {
+    return 0;
+  }
+  memcpy(path_buf, path_str, path_len);
+  path_buf[path_len] = '\0';
+
+#if PLATFORM_WINDOWS
+  int wide_len = MultiByteToWideChar(CP_UTF8, 0, path_str, path_len, NULL, 0);
+  if (wide_len <= 0) return 0;
+  wchar_t *wide_path = (wchar_t *)malloc((wide_len + 1) * sizeof(wchar_t));
+  if (!wide_path) return 0;
+  MultiByteToWideChar(CP_UTF8, 0, path_str, path_len, wide_path, wide_len);
+  wide_path[wide_len] = L'\0';
+  DWORD attrs = GetFileAttributesW(wide_path);
+  free(wide_path);
+  if (attrs == INVALID_FILE_ATTRIBUTES) return 0;
+  return (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+#else
+  struct stat st;
+  if (stat(path_buf, &st) != 0) return 0;
+  return S_ISDIR(st.st_mode) ? 1 : 0;
 #endif
 }
 

@@ -22,7 +22,12 @@
 // 环形缓冲
 // ---------------------------------------------------------------------------
 #define WATCH_BUF_CAP 256
-#define WATCH_PATH_MAX 1024
+// 单个路径的上限（**宽字符**个数，同时也是环形缓冲里 UTF-8 路径槽的字节上限）。
+// 旧值 1024 同时充当「宽字符上限」和「UTF-8 字节上限」两个角色 —— 中文路径
+// UTF-8 字节数是宽字符数的 3 倍，1000 宽字符的中文路径根本无法放进 1024 字节
+// （BUG-15）。这里统一抬到 4096：UTF-8 槽按 4096 字节算，宽字符拼接数组按
+// 4096 宽字符算，两条边界各自留足余量。
+#define WATCH_PATH_MAX 4096
 
 typedef struct {
   uint8_t kind;          // 1=created 2=modified 3=deleted 4=renamed
@@ -40,9 +45,17 @@ static HANDLE g_data_event = NULL;      // 有新事件时置位：供 MoonBit �
 static HANDLE g_stop_event = NULL;
 static HANDLE g_started_event = NULL;   // 线程完成目录句柄打开后置位
 static HANDLE g_thread = NULL;
-static HANDLE g_dir_handle = NULL;
+// BUG-22：目录句柄改为**线程局部**（旧实现放全局 g_dir_handle）。放全局时，
+// 「停止 → 换目录重启」会让旧线程退出时 CloseHandle(g_dir_handle)，关掉的却是
+// **新** watcher 刚打开的目录句柄 → 新订阅直接失效。
 static char g_watch_path[WATCH_PATH_MAX];
 static int g_recursive = 1;
+// 活跃后台线程计数（观测/回归锁用）：0 表示没有残留线程。
+static volatile LONG g_active_threads = 0;
+
+// 前向声明：start 会先调 stop 回收上一轮线程（BUG-22）。
+MOONBIT_FFI_EXPORT
+void moonbit_watch_stop(void);
 
 // ---------------------------------------------------------------------------
 // 环形缓冲写入（满则丢弃最旧）
@@ -83,10 +96,14 @@ static int wtoa(const wchar_t *w, char *out, int out_cap) {
 // 后台线程：ReadDirectoryChangesW 阻塞循环
 // ---------------------------------------------------------------------------
 static DWORD WINAPI watch_thread(LPVOID arg) {
+  InterlockedIncrement(&g_active_threads);
   // 打开目录句柄（FILE_FLAG_BACKUP_SEMANTICS 才能监听目录）
   int wide_len = MultiByteToWideChar(CP_UTF8, 0, g_watch_path, -1, NULL, 0);
   wchar_t *wide_path = (wchar_t *)malloc(wide_len * sizeof(wchar_t));
-  if (!wide_path) return 1;
+  if (!wide_path) {
+    InterlockedDecrement(&g_active_threads);
+    return 1;
+  }
   MultiByteToWideChar(CP_UTF8, 0, g_watch_path, -1, wide_path, wide_len);
 
   HANDLE hDir = CreateFileW(
@@ -100,9 +117,9 @@ static DWORD WINAPI watch_thread(LPVOID arg) {
   if (hDir == INVALID_HANDLE_VALUE) {
     // 失败也要置位就绪事件：否则调用方永久等待（可诊断的启动失败）
     if (g_started_event) SetEvent(g_started_event);
+    InterlockedDecrement(&g_active_threads);
     return 2;
   }
-  g_dir_handle = hDir;
 
   // 启动就绪握手：目录句柄打开成功后才置位。
   // 修复竞态：此前 moonbit_watch_start 只 CreateThread 即返回，C 线程尚未
@@ -113,6 +130,11 @@ static DWORD WINAPI watch_thread(LPVOID arg) {
   // 同步阻塞读循环（后台线程内阻塞安全）
   char raw[65536];
   while (TRUE) {
+    // BUG-22b：进入阻塞读**之前**先看停止标志。stop 若落在「解析/派发事件」
+    // 这一段（此时没有在途 I/O，CancelSynchronousIo 打不断），线程必须在这里
+    // 自觉退出，否则会重新阻塞进 ReadDirectoryChangesW 并永久存活。
+    if (g_stop_event &&
+        WaitForSingleObject(g_stop_event, 0) == WAIT_OBJECT_0) break;
     DWORD bytes = 0;
     DWORD ok = ReadDirectoryChangesW(
         hDir, raw, sizeof(raw),
@@ -124,7 +146,11 @@ static DWORD WINAPI watch_thread(LPVOID arg) {
         &bytes, NULL, NULL);
     if (!ok || bytes == 0) {
       // 出错或停止：检查 stop 事件
-      if (WaitForSingleObject(g_stop_event, 0) == WAIT_OBJECT_0) break;
+      if (g_stop_event && WaitForSingleObject(g_stop_event, 0) == WAIT_OBJECT_0) break;
+      // BUG-22：moonbit_watch_stop 用 CancelSynchronousIo 解除阻塞，此时
+      // LastError == ERROR_OPERATION_ABORTED。若这里不认这个状态，线程会继续
+      // Sleep(100) 空转 —— 表现为「stop 之后再无 stop 手段 + 线程永久泄漏」。
+      if (ok == 0 && GetLastError() == ERROR_OPERATION_ABORTED) break;
       Sleep(100);
       continue;
     }
@@ -160,14 +186,30 @@ static DWORD WINAPI watch_thread(LPVOID arg) {
       // 计算长度，会越过真实路径读到残留内容，导致连续事件路径互相粘连
       // （实测 keep.md 被拼成 keep.md.tmp）。
       // 这里显式写终止符，并把长度作为显式参数传给 buf_push，双保险。
-      char full[WATCH_PATH_MAX];
-      int fname_len = WideCharToMultiByte(CP_UTF8, 0, full_w, w,
-          full, WATCH_PATH_MAX, NULL, NULL);
-      if (fname_len <= 0) {
-        fname_len = 0;
+      //
+      // BUG-15 修复（长路径丢成空串）：旧实现用固定 `char full[WATCH_PATH_MAX]`
+      // 承接 UTF-8 结果。WATCH_PATH_MAX 是**宽字符**上限，而一个非 ASCII 字符
+      // 转 UTF-8 后要 3–4 字节 —— 长度 400 的纯中文路径就需要 1200+ 字节，
+      // WideCharToMultiByte 返回 0（缓冲不足）→ fname_len 被置 0 →
+      // 仍然 buf_push(kind, full, 0)，于是派发出一条 **path="" 的事件**
+      // （静默给出错误路径，比丢事件更难排查）。现在按真实所需字节数
+      // 动态 sizing，转不出来就跳过该条事件（不派发假事件）。
+      int utf8_need = WideCharToMultiByte(CP_UTF8, 0, full_w, w, NULL, 0, NULL, NULL);
+      char *full = NULL;
+      int fname_len = 0;
+      if (utf8_need > 0) {
+        full = (char *)malloc((size_t)utf8_need + 1);
+        if (full) {
+          fname_len = WideCharToMultiByte(CP_UTF8, 0, full_w, w, full, utf8_need, NULL, NULL);
+          if (fname_len <= 0) {
+            free(full);
+            full = NULL;
+            fname_len = 0;
+          } else {
+            full[fname_len] = '\0';   // 关键：显式终止符
+          }
+        }
       }
-      if (fname_len >= WATCH_PATH_MAX) fname_len = WATCH_PATH_MAX - 1;
-      full[fname_len] = '\0';   // 关键：显式终止符
 
       uint8_t kind = 0;
       switch (fi->Action) {
@@ -178,19 +220,21 @@ static DWORD WINAPI watch_thread(LPVOID arg) {
         case FILE_ACTION_RENAMED_NEW_NAME: kind = 1; break;  // 新名出现
         default: kind = 0; break;
       }
-      if (kind != 0) {
+      // fname_len == 0 的事件不带有效路径，派发出去只会误导调用方 —— 跳过。
+      if (kind != 0 && full != NULL && fname_len > 0) {
         buf_push(kind, full, (uint32_t)fname_len);
       }
+      free(full);
 
       if (fi->NextEntryOffset == 0) break;
       fi = (FILE_NOTIFY_INFORMATION *)((char *)fi + fi->NextEntryOffset);
     }
   }
 
-  if (g_dir_handle) {
-    CloseHandle(g_dir_handle);
-    g_dir_handle = NULL;
+  if (hDir != INVALID_HANDLE_VALUE) {
+    CloseHandle(hDir);
   }
+  InterlockedDecrement(&g_active_threads);
   return 0;
 }
 
@@ -206,6 +250,14 @@ void moonbit_watch_start(moonbit_bytes_t path, int32_t recursive) {
   if (!g_cs_ready) {
     InitializeCriticalSection(&g_cs);
     g_cs_ready = 1;
+  }
+  // BUG-22：同一进程再次 start（换目录 / 重连）时，必须先释放上一轮线程与句柄。
+  // 旧实现直接覆盖 g_thread / g_stop_event，旧线程继续运行并共享 g_buf：旧目录的
+  // 事件混入新订阅，且旧线程退出时还会关掉新 watcher 的目录句柄。
+  moonbit_watch_stop();
+  if (g_thread != NULL) {
+    // stop 未能回收线程（极端超时）：宁可不启动，也不制造两个线程共享全局句柄。
+    return;
   }
   EnterCriticalSection(&g_cs);
   g_head = 0;
@@ -303,32 +355,64 @@ int64_t moonbit_watch_now_ms(void) {
 }
 
 ///|
-/// 停止监控（置停止事件、等线程退出、清理句柄）。
+/// 停止监控（置停止事件、取消阻塞中的 ReadDirectoryChangesW、等线程退出、清理句柄）。
 MOONBIT_FFI_EXPORT
 void moonbit_watch_stop() {
   if (g_stop_event) {
     SetEvent(g_stop_event);
-    if (g_thread) {
-      WaitForSingleObject(g_thread, 2000);
+  }
+  if (g_thread) {
+    // BUG-22：ReadDirectoryChangesW 是**同步**调用，只 SetEvent 无法让它返回，
+    // 旧实现因此总是等满 2s 超时、随后 CloseHandle(g_thread) 却把线程仍在使用的
+    // g_stop_event/g_data_event 一起关掉（use-after-close），线程还永久存活。
+    // CancelSynchronousIo 才能真正解除阻塞，让线程走到 stop 检查并退出。
+    //
+    // BUG-22b（T0r12 巡检修复）：单次 Cancel 有**窗口**——线程恰好处于「解析事件」
+    // 阶段（此刻没有在途 I/O）时 CancelSynchronousIo 没有可取消目标，线程随后又
+    // 进入 ReadDirectoryChangesW 阻塞，于是本次 stop 等满 2s 超时：活跃线程计数
+    // 停在 1（native 全量测试实测偶发红），且 g_thread 非 NULL 会让后续 start 直接
+    // 放弃启动 ⇒ 进程内 watcher 永久失效。改为「有限轮 Cancel + 短等」，把窗口
+    // 覆盖掉：线程一进 I/O 就被打断；线程侧同时补了进 I/O 前的停止检查（双保险）。
+    const int STOP_ROUNDS = 40;   // 40 × 50ms ≈ 2s 总预算（与旧超时同量级）
+    for (int i = 0; i < STOP_ROUNDS; i++) {
+      if (WaitForSingleObject(g_thread, 0) == WAIT_OBJECT_0) break;
+      CancelSynchronousIo(g_thread);
+      if (WaitForSingleObject(g_thread, 50) == WAIT_OBJECT_0) break;
+    }
+    if (WaitForSingleObject(g_thread, 0) == WAIT_OBJECT_0) {
       CloseHandle(g_thread);
       g_thread = NULL;
     }
-    CloseHandle(g_stop_event);
-    g_stop_event = NULL;
   }
-  if (g_started_event) {
-    CloseHandle(g_started_event);
-    g_started_event = NULL;
-  }
-  if (g_data_event) {
-    SetEvent(g_data_event);   // 唤醒可能阻塞中的拉取方，避免其卡死
-    CloseHandle(g_data_event);
-    g_data_event = NULL;
+  // 只有在确认后台线程已退出后，才能释放它仍可能引用的句柄。
+  if (g_thread == NULL) {
+    if (g_started_event) {
+      CloseHandle(g_started_event);
+      g_started_event = NULL;
+    }
+    if (g_stop_event) {
+      CloseHandle(g_stop_event);
+      g_stop_event = NULL;
+    }
+    if (g_data_event) {
+      SetEvent(g_data_event);   // 唤醒可能阻塞中的拉取方，避免其卡死
+      CloseHandle(g_data_event);
+      g_data_event = NULL;
+    }
   }
   // 注意：CRITICAL_SECTION 不再 Delete（g_cs_ready 保持），
   // 避免 reload 后重建监控时二次 Init/Delete 造成 use-after-delete 崩溃。
-  EnterCriticalSection(&g_cs);
-  g_head = 0;
-  g_tail = 0;
-  LeaveCriticalSection(&g_cs);
+  if (g_cs_ready) {
+    EnterCriticalSection(&g_cs);
+    g_head = 0;
+    g_tail = 0;
+    LeaveCriticalSection(&g_cs);
+  }
+}
+
+///|
+/// 活跃后台监视线程数（0 = 无残留）。回归锁专用：stop 之后必须归零。
+MOONBIT_FFI_EXPORT
+int32_t moonbit_watch_active_threads(void) {
+  return (int32_t)InterlockedCompareExchange(&g_active_threads, 0, 0);
 }

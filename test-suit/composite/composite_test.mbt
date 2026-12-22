@@ -41,6 +41,34 @@ test "composite: merge 自由函数版" {
 }
 
 ///|
+/// 错误终止回归（BUG-50）：concat 的源一旦 on_error，整条链即终止；
+/// 即使源随后（违约地）on_completed，也不得再订阅 other、更不得在终止错误后发射值。
+test "composite: concat 源报错后不得再订阅 other 发射（终止语义）" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Array[String]] = Ref::Ref(Array(capacity=0))
+  let completes : Ref[Int32] = Ref::Ref(0)
+  let bad : @rx.Observable[Int32, String] = @rx.Observable::new(fn(
+    observer : @rx.Observer[Int32, String],
+  ) -> @rx.Subscription {
+    observer.on_next(1)
+    observer.on_error("boom")
+    observer.on_completed()
+    @rx.Subscription::empty()
+  })
+  let tail : @rx.Observable[Int32, String] = @rx.Observable::from_iter([99])
+  let observer : @rx.Observer[Int32, String] = @rx.Observer::new(
+    fn(v : Int32) { values.val.push(v) },
+    fn(e : String) { errors.val.push(e) },
+    fn() { completes.val = completes.val + 1 },
+  )
+  let _ = bad.concat(tail).subscribe(observer)
+  // 1 是错误前唯一的值；错误恰好一次；99 与任何后续完成都不得出现
+  assert_eq(values.val, [1])
+  assert_eq(errors.val, ["boom"])
+  assert_eq(completes.val, 0)
+}
+
+///|
 test "composite: zip 按位置配对" {
   let values : Ref[Array[(Int32, String)]] = Ref::Ref(Array(capacity=0))
   let a : @rx.Observable[Int32, Unit] = @rx.Observable::from_iter([1, 2])

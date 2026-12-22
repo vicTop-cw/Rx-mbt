@@ -91,7 +91,8 @@ pub fn Requester::data_dir(self : Requester) -> String {
 /// 提交任务：写本地 inbox 文件 + 落镜像库，返回 task_id。
 ///
 /// 顺序对齐 vools（先文件、后库）；任一步失败返回可诊断 Err。
-/// 重复 task_id 由镜像库乐观锁兜底（同 version 会被 `stale_version:` 拒绝）。
+/// 重复 task_id 在**写文件之前**即被拒（见下），镜像库乐观锁仍作最后一道兜底；
+/// 若写库这一步才失败，会把刚写的 inbox 文件回滚删除（不留「提交失败但已投递」的信封）。
 pub fn Requester::submit(
   self : Requester,
   task_id : String,
@@ -100,6 +101,18 @@ pub fn Requester::submit(
   match validate_task_id(task_id) {
     Err(msg) => return Err("submit 拒绝非法 task_id: \{msg}")
     Ok(_) => ()
+  }
+  // 先查重、再落盘：重复 task_id 在镜像库侧本就会被乐观锁拒绝，但 inbox 文件
+  // 此刻已经写出去了 —— 调用方拿到 Err，投递通道里却躺着一条「提交失败」的新
+  // 载荷信封（daemon 照常投递/可能被对端执行）。故把存在性检查提到写文件之前，
+  // 让「被拒的 submit」对磁盘零副作用。
+  match self.mirror.try_get_task(task_id) {
+    Ok(Some(existing)) =>
+      return Err(
+        "submit 拒绝重复 task_id: \{task_id} 已存在（库内 status=\{existing.status.to_string()}，version=\{existing.version.to_string()}）",
+      )
+    Ok(None) => ()
+    Err(msg) => return Err("submit 读镜像库失败: \{msg}")
   }
   let now = rhop_now_iso()
   let env = Envelope::new_full(
@@ -111,6 +124,7 @@ pub fn Requester::submit(
     created_at=now,
     updated_at=now,
   )
+  let mut written_inbox : String? = None
   if self.data_dir != "" {
     let inbox_base = rhop_join(self.data_dir, "inbox")
     let inbox_path = match rhop_join_checked(inbox_base, task_id + ".rhop") {
@@ -118,13 +132,20 @@ pub fn Requester::submit(
       Err(msg) => return Err("submit 拒绝非法 inbox 路径: \{msg}")
     }
     match rhop_fs_write_text(inbox_path, utf8_text(env.to_rhop_bytes())) {
-      Ok(_) => ()
+      Ok(_) => written_inbox = Some(inbox_path)
       Err(msg) => return Err("submit 写 inbox 失败: \{msg}")
     }
   }
   match self.mirror.upsert_task(env) {
     Ok(_) => Ok(task_id)
-    Err(msg) => Err("submit 写镜像库失败: \{msg}")
+    Err(msg) => {
+      // 写库失败 ⇒ 回滚刚写的 inbox 文件（此时库里没有这条任务，文件是孤儿）。
+      match written_inbox {
+        Some(p) => ignore(rhop_fs_remove(p))
+        None => ()
+      }
+      Err("submit 写镜像库失败: \{msg}")
+    }
   }
 }
 

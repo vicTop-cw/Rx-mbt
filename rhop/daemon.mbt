@@ -210,7 +210,7 @@ pub fn RelayDaemon::run_once(self : RelayDaemon) -> Result[Json, String] {
     }
     Err(msg) => errors.push("push_local: " + msg)
   }
-  self.rounds = self.rounds + 0 // 轮数由 start/调用方推进（run_once 自身不重复计数）
+  // 轮数由 start/调用方推进（run_once 自身不重复计数）
   Ok(
     Json::object({
       "status": Json::string(

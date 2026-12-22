@@ -44,16 +44,21 @@ pub fn TaskSync::peer(self : TaskSync) -> String {
 }
 
 ///|
-/// 待同步任务数（尚未发给该 peer 的）。
+/// 待同步任务数（尚未发给该 peer 的，或已发过但本端版本已推进的）。
+///
+/// 水位判据是 **(peer, task_name) 的 version**：`_sync_log.version` 记的是上次
+/// 发送时的版本，只有 `sync_log.version == 当前 version` 才算已同步。旧实现只判
+/// `task_name NOT IN (sync_log)`，同步过一次的任务在本端更新后永不重新入包，
+/// 对端库永远停在旧版本（与「按 version 收敛」的契约相反）。
 pub fn TaskSync::pending_count(self : TaskSync) -> Result[Int32, String] {
   let table = self.store.spec.table
   let rows = match
     self.store.query_all(
       "SELECT COUNT(*) AS n FROM " +
       table +
-      " WHERE task_name NOT IN (SELECT task_name FROM " +
+      " t WHERE t.task_name NOT IN (SELECT sl.task_name FROM " +
       table +
-      "_sync_log WHERE peer = ?)",
+      "_sync_log sl WHERE sl.peer = ? AND sl.version = t.version)",
       [Json::string(self.peer)],
     ) {
     Err(e) => return Err(e)
@@ -70,7 +75,7 @@ pub fn TaskSync::pending_count(self : TaskSync) -> Result[Int32, String] {
 }
 
 ///|
-/// 取待同步的任务（尚未发给该 peer 的，按 task_id 升序）。
+/// 取待同步的任务（尚未发给该 peer 的，或版本已推进的，按 task_id 升序）。
 pub fn TaskSync::pending_tasks(
   self : TaskSync,
   limit : Int32,
@@ -81,9 +86,10 @@ pub fn TaskSync::pending_tasks(
     self.store.query_all(
       "SELECT * FROM " +
       table +
-      " WHERE task_name NOT IN (SELECT task_name FROM " +
+      " t WHERE t.task_name NOT IN (SELECT sl.task_name FROM " +
       table +
-      "_sync_log WHERE peer = ?) ORDER BY task_id ASC LIMIT ?",
+      "_sync_log sl WHERE sl.peer = ? AND sl.version = t.version) " +
+      "ORDER BY t.task_id ASC LIMIT ?",
       [Json::string(self.peer), Json::number(lim.to_double())],
     ) {
     Err(e) => return Err(e)

@@ -98,6 +98,36 @@ test "transform: switch_map 切换到最新内部流" {
 }
 
 ///|
+test "transform: switch_map 内层报错终止整链（不再转发后续值）" {
+  // 回归：修复前内层 on_error 只把 error 原样下发，不置 stopped、不取消外流，
+  // 于是同步源继续订阅下一个内层并 next —— 下游在收到终止错误之后还能收到值，
+  // 与 flat_map 已收口的契约分叉。
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors = Ref::Ref(0)
+  let completes = Ref::Ref(0)
+  let source : @rx.Observable[Int32, String] = @rx.Observable::from_iter([1, 2])
+  let obs : @rx.Observable[Int32, String] = source.switch_map(fn(
+    x : Int32,
+  ) -> @rx.Observable[Int32, String] {
+    if x == 1 {
+      @rx.Observable::error("boom")
+    } else {
+      @rx.Observable::of(x * 10)
+    }
+  })
+  let _ = obs.subscribe(
+    @rx.Observer::new(
+      fn(v : Int32) { values.val.push(v) },
+      fn(_e : String) { errors.val = errors.val + 1 },
+      fn() { completes.val = completes.val + 1 },
+    ),
+  )
+  assert_eq(values.val, [])
+  assert_eq(errors.val, 1)
+  assert_eq(completes.val, 0)
+}
+
+///|
 test "transform: flat_map_latest 别名 switch_map" {
   let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
   let obs : @rx.Observable[Int32, Unit] = @rx.Observable::from_iter([3]).flat_map_latest(fn(
@@ -140,4 +170,29 @@ test "transform: curry_map 柯里化映射" {
   let obs = mapper(@rx.Observable::from_iter([1, 2, 3]))
   let _ = obs.subscribe_on_next(fn(v : Int32) { values.val.push(v) })
   assert_eq(values.val, [10, 20, 30])
+}
+
+///|
+test "transform: flat_map inner error terminates the chain (regression)" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Array[String]] = Ref::Ref(Array(capacity=0))
+  let src : @rx.Observable[Int32, String] = @rx.Observable::from_iter([1, 2, 3])
+  let _ = src
+    .flat_map(fn(x : Int32) -> @rx.Observable[Int32, String] {
+      if x == 1 {
+        @rx.Observable::error("inner-boom")
+      } else {
+        @rx.Observable::of(x)
+      }
+    })
+    .subscribe(
+      @rx.Observer::new(
+        fn(v : Int32) { values.val.push(v) },
+        fn(e : String) { errors.val.push(e) },
+        fn() {  },
+      ),
+    )
+  // error 后外流必须终止：只发一次 error，不得再吐 2 / 3
+  assert_eq(errors.val.length(), 1)
+  assert_eq(values.val.length(), 0)
 }

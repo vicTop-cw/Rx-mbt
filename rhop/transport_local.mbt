@@ -88,11 +88,24 @@ pub impl SharedPath for LocalSharedPath with fn root(self) {
 
 ///|
 /// 路径归一化为 "/" 分隔：反斜杠转正斜杠、折叠重复斜杠、去尾斜杠（保留盘符根）。
+///
+/// **UNC 前缀 `//` 必须原样保留**：`\\\\server\\share` 经反斜杠转换后是
+/// `//server/share`，若按「折叠重复斜杠」一并压成 `/server/share`，
+/// 它就变成了当前盘根下的相对路径（Windows 上指向另一个位置）。
 pub fn normalize_path(p : String) -> String {
   let s = p.replace_all(old="\\", new="/")
   let sb = StringBuilder()
-  let mut prev_slash = false
-  for i in 0..<s.length() {
+  // UNC 前缀：首两个字符都是 "/"（源自 Windows `\\\\server\\share`）
+  let unc = s.length() >= 2 &&
+    s.get_char(0).unwrap_or(' ') == '/' &&
+    s.get_char(1).unwrap_or(' ') == '/'
+  let mut start = 0
+  if unc {
+    sb.write_string("//")
+    start = 2
+  }
+  let mut prev_slash = unc
+  for i in start..<s.length() {
     let ch = s.get_char(i).unwrap_or('/')
     if ch == '/' {
       if !prev_slash {
@@ -105,8 +118,14 @@ pub fn normalize_path(p : String) -> String {
     }
   }
   let collapsed = sb.to_string()
-  // 去掉尾斜杠，但保留 "/" 与 "C:/" 这类根形态
-  if collapsed.length() > 1 && collapsed.has_suffix("/") {
+  // 去掉尾斜杠，但保留 "/"、"C:/" 这类根形态，以及 UNC 前缀 "//"。
+  // 盘符根尤其不能削：`C:` 在 Windows 上是「C 盘当前目录」，与 `C:/` 语义不同。
+  let is_drive_root = collapsed.length() == 3 &&
+    collapsed.get_char(1).unwrap_or(' ') == ':'
+  if collapsed.length() > 1 &&
+    collapsed.has_suffix("/") &&
+    !is_drive_root &&
+    collapsed != "//" {
     match collapsed.get_view(start=0, end=collapsed.length() - 1) {
       Some(v) => v.to_owned()
       None => collapsed

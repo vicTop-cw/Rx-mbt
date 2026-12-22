@@ -42,6 +42,15 @@ test "secrets · mask_value 四种形态" {
 }
 
 ///|
+test "secrets · mask_value 负 keep 不得原样泄露（打码边界）" {
+  // keep < 0 曾让 take_prefix 的 `n >= s.length()` 判断失效、get_view 退回整串，
+  // 于是「打码」函数把明文完整吐了出来。mask 永远不该泄露原文。
+  assert_eq(@rt.mask_value("secret-token", -3), "***")
+  assert_eq(@rt.mask_value("RHOP-ENC:abcdef", -1), "***CIPHER***")
+  assert_eq(@rt.mask_value("abcdef", 0), "***")
+}
+
+///|
 test "secrets · is_sensitive_leaf 正反例（最后一段下划线语义）" {
   // 敏感
   assert_true(@rt.is_sensitive_leaf("password"))
@@ -356,4 +365,14 @@ test "secrets · find_secret_fields 对数组下标路径与空配置" {
     @rt.find_secret_fields(Json::object(Map([], capacity=0))).length(),
     0,
   )
+}
+
+///|
+test "secrets · mask_value 超大 keep 不得原样泄露明文（Int32 溢出）" {
+  // keep 极大时旧实现用 `len <= keep * 2` 判短值，keep*2 在 Int32 上回绕成负数
+  // ⇒ 判据恒假、take_prefix 的 n>=len 守卫失效 ⇒ 打码函数原样吐出明文。
+  assert_eq(@rt.mask_value("secret-token", 2000000000), "***")
+  assert_eq(@rt.mask_value("abcdef", 2147483647), "***")
+  // 密文同样不得泄露：整体标 CIPHER
+  assert_eq(@rt.mask_value("RHOP-ENC:abcdef", 2000000000), "***CIPHER***")
 }

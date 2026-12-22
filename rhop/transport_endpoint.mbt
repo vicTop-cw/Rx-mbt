@@ -529,7 +529,44 @@ pub fn file_url_to_path(url : String) -> Result[String, String] {
       },
     )
   }
+  // authority 形态（rest 不以 "/" 开头且首段不是盘符）：
+  //   `file://server/share/x` → `//server/share/x`（UNC，交给 normalize_path 保留 "//"）
+  //   `file://localhost/tmp/x` → `/tmp/x`（RFC 8089：localhost 即本机）
+  // 旧实现把 authority 段当成相对路径原样返回（`server/share/x`），
+  // 语义从网络共享变成进程 cwd 下的相对目录 —— 读写整体落到错误位置。
+  if !norm.has_prefix("/") && !is_drive_prefixed(norm) {
+    match norm.find("/") {
+      Some(i) => {
+        let host = match norm.get_view(start=0, end=i) {
+          Some(v) => v.to_owned()
+          None => norm
+        }
+        let tail = match norm.get_view(start=i) {
+          Some(v) => v.to_owned()
+          None => "/"
+        }
+        if host.to_lower() == "localhost" {
+          return Ok(tail)
+        }
+        return Ok("//" + norm)
+      }
+      None => return Ok("//" + norm)
+    }
+  }
   Ok(norm)
+}
+
+///|
+/// 路径首段是否为 Windows 盘符（`C:...`）——`file://C:/x` 的 authority 是盘符而非主机。
+fn is_drive_prefixed(p : String) -> Bool {
+  if p.length() < 2 {
+    return false
+  }
+  match (p.get_char(0), p.get_char(1)) {
+    (Some(c0), Some(':')) =>
+      (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')
+    _ => false
+  }
 }
 
 // ---------------------------------------------------------------------------

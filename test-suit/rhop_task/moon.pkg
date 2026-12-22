@@ -16,6 +16,8 @@ options(
     "task_exec_test.mbt": [ "js" ],
     "task_exec_native_test.mbt": [ "native" ],
     "task_sync_test.mbt": [ "js" ],
+    "sync_watermark_test.mbt": [ "js" ],
+    "retry_state_guard_test.mbt": [ "js" ],
     "c4_e2e_test.mbt": [ "js" ],
   },
   // 链接 rhop_task（native 轨走 @sqlite C FFI）：native 测试可执行文件带 vendor 导入库

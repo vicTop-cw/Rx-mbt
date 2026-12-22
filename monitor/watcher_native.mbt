@@ -33,8 +33,9 @@ extern "c" fn moonbit_sleep_ms(ms : Int32) = "moonbit_sleep_ms"
 
 ///|
 /// 事件驱动：启动 C 侧后台线程（ReadDirectoryChangesW）
+/// 所有权同 BUG-16：C 侧只把 path 拷进 g_watch_path，从不 decref ⇒ `#borrow`。
 #cfg(target="native")
-#owned(path)
+#borrow(path)
 extern "c" fn moonbit_watch_start(path : Bytes, recursive : Int32) = "moonbit_watch_start"
 
 ///|
@@ -48,6 +49,11 @@ extern "c" fn moonbit_watch_poll(out : Bytes, cap : Int32) -> Int32 = "moonbit_w
 /// 事件驱动：停止后台线程
 #cfg(target="native")
 extern "c" fn moonbit_watch_stop() = "moonbit_watch_stop"
+
+///|
+/// 活跃后台监视线程数（0 = 无残留）。仅供回归锁断言 stop 真正回收线程（BUG-22）。
+#cfg(target="native")
+extern "c" fn moonbit_watch_active_threads() -> Int32 = "moonbit_watch_active_threads"
 
 // ---------------------------------------------------------------------------
 // 目录监控（事件驱动）
@@ -103,6 +109,15 @@ pub fn watch_folder_native(
       let n = moonbit_watch_poll(poll_buf, 8192)
       let mut off = 0
       while off < n {
+        // 边界自守（BUG-17）：以下解析的是 C 侧写出的字节流，绝不该假设它
+        // 一定完整。旧实现直接 `poll_buf[off]` / `[off+3]` 再按 4 字节长度
+        // 消费，缺一个「头 5 字节 + 载荷都在 n 内」的检查 —— 一旦最后一条
+        // 记录被 out_cap 截断（或长度字段被读坏），就会拿缓冲里的残留字节
+        // 当长度/路径，派发出**路径乱码的事件**。宁可丢弃这条残缺记录，
+        // 也不要把假事件递给调用方。
+        if off + 5 > n {
+          break
+        }
         let kind_b = poll_buf[off]
         off = off + 1
         let plen = (poll_buf[off].to_int() << 24) |
@@ -110,7 +125,10 @@ pub fn watch_folder_native(
           (poll_buf[off + 2].to_int() << 8) |
           poll_buf[off + 3].to_int()
         off = off + 4
-        let plen_i = if plen < 0 { 0 } else { plen }
+        if plen < 0 || off + plen > n {
+          break
+        }
+        let plen_i = plen
         match poll_buf.get_view(start=off, end=off + plen_i) {
           Some(pv) => {
             let p = @utf8.decode_lossy(pv)

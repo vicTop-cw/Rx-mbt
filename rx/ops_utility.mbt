@@ -25,7 +25,7 @@ pub fn[T, E] Observable::tap(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -56,7 +56,7 @@ pub fn[T, E] Observable::timestamp(
       next: fn(v : T) { next((v, default_clock.now())) },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -88,7 +88,7 @@ pub fn[T, E] Observable::default_if_empty(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -109,7 +109,7 @@ pub fn[T, E] Observable::ignore_elements(
       next: fn(_ : T) {  },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -139,7 +139,7 @@ pub fn[T, E] Observable::pairwise(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -178,7 +178,7 @@ pub fn[T, E] Observable::pairwise_with_buffer(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -214,7 +214,7 @@ pub fn[T, E] Observable::buffer_count(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -260,16 +260,28 @@ pub fn[T, E] Observable::buffer_time_on(
     timer_ref.val = tick
     timer_handle.val = clock.set_timer(ms, tick)
     let source_sub = source_fn({
-      next: fn(v : T) { buf.val.push(v) },
-      error,
-      complete: fn() {
-        stopped.val = true
-        if !buf.val.is_empty() {
-          next(buf.val)
+      next: fn(v : T) { if !stopped.val { buf.val.push(v) } },
+      error: fn(e : E) {
+        // Rx 语义：error 立即终止流——停掉计时器并丢弃未发射缓冲，
+        // 否则窗口到期后仍会 next，出现「终止之后还有值」且定时器永久空转。
+        if !stopped.val {
+          stopped.val = true
+          timer_handle.val.dispose()
+          buf.val = Array(capacity=0)
+          error(e)
         }
-        complete()
       },
-      interrupt: Ref::Ref(None),
+      complete: fn() {
+        if !stopped.val {
+          stopped.val = true
+          timer_handle.val.dispose()
+          if !buf.val.is_empty() {
+            next(buf.val)
+          }
+          complete()
+        }
+      },
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -320,16 +332,28 @@ pub fn[T, E] Observable::window_on(
     timer_ref.val = tick
     timer_handle.val = clock.set_timer(ms, tick)
     let source_sub = source_fn({
-      next: fn(v : T) { buf.val.push(v) },
-      error,
-      complete: fn() {
-        stopped.val = true
-        if !buf.val.is_empty() {
-          next(Observable::from_iter(buf.val))
+      next: fn(v : T) { if !stopped.val { buf.val.push(v) } },
+      error: fn(e : E) {
+        // Rx 语义：error 立即终止流——停掉计时器，否则窗口到期后仍会下发
+        // 子 Observable（终止之后还有值），且 tick 每轮自我重排造成空转。
+        if !stopped.val {
+          stopped.val = true
+          timer_handle.val.dispose()
+          buf.val = Array(capacity=0)
+          error(e)
         }
-        complete()
       },
-      interrupt: Ref::Ref(None),
+      complete: fn() {
+        if !stopped.val {
+          stopped.val = true
+          timer_handle.val.dispose()
+          if !buf.val.is_empty() {
+            next(Observable::from_iter(buf.val))
+          }
+          complete()
+        }
+      },
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -355,46 +379,87 @@ pub fn[T, E] switch(
     let init_sub : Subscription? = None
     let current = Ref::Ref(init_sub)
     let stopped = Ref::Ref(false)
+    let source_sub = Ref::Ref(Subscription::empty())
+    // Rx 语义：外流 complete 只代表「不会再有新的内层」，当前内层仍在跑时必须
+    // 等它完成再向下游 complete。旧实现在外流 complete 时立即 dispose 当前内层
+    // 并 complete() ⇒ 内层随后的值被丢弃、下游提前收到完成（与 flat_map 收口分叉）。
+    let outer_done = Ref::Ref(false)
+    let gen = Ref::Ref(0)
+    let completed_gen = Ref::Ref(-1)
+    let finish_ref : Ref[() -> Unit] = Ref::Ref(fn() {  })
+    let maybe_complete : () -> Unit = fn() {
+      if !stopped.val && outer_done.val {
+        match current.val {
+          None => {
+            stopped.val = true
+            complete()
+          }
+          Some(_) => ()
+        }
+      }
+    }
+    finish_ref.val = maybe_complete
     let dispose_current : () -> Unit = fn() {
       match current.val {
         Some(sub) => sub.dispose()
         None => ()
       }
       current.val = None
+      // 切换后旧内层的完成回调不得再影响新内层
+      gen.val = gen.val + 1
     }
-    let source_sub = source_fn({
+    // 内层报错必须终止整条链（与 switch_map / flat_map 同口径）：只下发一次
+    // error，取消外流与当前内层；否则 error 后外流仍会继续订阅新内层并转发值。
+    let fail : (E) -> Unit = fn(e : E) {
+      if !stopped.val {
+        stopped.val = true
+        dispose_current()
+        source_sub.val.dispose()
+        error(e)
+      }
+    }
+    source_sub.val = source_fn({
       next: fn(inner : Observable[T, E]) {
         if !stopped.val {
           dispose_current()
+          let my_gen = gen.val
           let sub = inner.subscribe({
             next,
-            error,
-            complete: fn() {  },
-            interrupt: Ref::Ref(None),
+            error: fail,
+            complete: fn() {
+              if !stopped.val && gen.val == my_gen {
+                completed_gen.val = my_gen
+                current.val = None
+                (finish_ref.val)()
+              }
+            },
+            interrupt: downstream.interrupt,
           })
-          current.val = Some(sub)
+          // 同步内层可能在 subscribe 期间就完成/报错：只有仍属本代且未终止才登记
+          if !stopped.val && gen.val == my_gen && completed_gen.val != my_gen {
+            current.val = Some(sub)
+          } else {
+            sub.dispose()
+          }
         }
       },
-      error: fn(e : E) {
-        if !stopped.val {
-          stopped.val = true
-          dispose_current()
-          error(e)
-        }
-      },
+      error: fail,
       complete: fn() {
         if !stopped.val {
-          stopped.val = true
-          dispose_current()
-          complete()
+          outer_done.val = true
+          (finish_ref.val)()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
+    if stopped.val {
+      // 同步源在订阅期间即报错：补一次释放，避免句柄悬挂
+      source_sub.val.dispose()
+    }
     Subscription::new(fn() {
       stopped.val = true
       dispose_current()
-      source_sub.dispose()
+      source_sub.val.dispose()
     })
   }
   Observable::new(subscribe_fn)
@@ -413,15 +478,20 @@ pub fn[T, E] sample_first(source : Observable[T, E]) -> Observable[T, E] {
     let found = Ref::Ref(false)
     let stopped = Ref::Ref(false)
     let source_sub = Ref::Ref(Subscription::empty())
+    // 中断通道：取到首值后同步无限源只能靠它跳出循环（异步源退回 dispose）。
+    let interrupt = Ref::Ref(None)
     source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val && !found.val {
           found.val = true
           stopped.val = true
           next(v)
-          // 取到首值立即取消上游，避免热流继续泄漏
-          source_sub.val.dispose()
           complete()
+          // 取到首值立即取消上游，避免热流/无限同步源继续跑
+          match interrupt.val {
+            Some(interrupt_fn) => interrupt_fn()
+            None => source_sub.val.dispose()
+          }
         }
       },
       error: fn(e : E) {
@@ -436,7 +506,7 @@ pub fn[T, E] sample_first(source : Observable[T, E]) -> Observable[T, E] {
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -473,7 +543,7 @@ pub fn[T, E] Observable::skip_until_data(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -494,15 +564,20 @@ pub fn[T, E] Observable::take_until_data(
     let complete = downstream.complete
     let stopped = Ref::Ref(false)
     let source_sub = Ref::Ref(Subscription::empty())
+    // 中断通道：谓词满足后同步无限源只能靠它跳出循环（异步源退回 dispose）。
+    let interrupt = Ref::Ref(None)
     source_sub.val = source_fn({
       next: fn(v : T) {
         if !stopped.val {
           next(v)
           if predicate(v) {
             stopped.val = true
-            // 谓词满足即停止：取消上游，避免热流继续泄漏
-            source_sub.val.dispose()
             complete()
+            // 谓词满足即停止：取消上游，避免热流/无限同步源继续跑
+            match interrupt.val {
+              Some(interrupt_fn) => interrupt_fn()
+              None => source_sub.val.dispose()
+            }
           }
         }
       },
@@ -518,7 +593,7 @@ pub fn[T, E] Observable::take_until_data(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -568,7 +643,7 @@ pub fn[T, E] Observable::debug(
         println("\{prefix} on_completed")
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)

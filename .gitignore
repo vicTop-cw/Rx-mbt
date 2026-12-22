@@ -43,8 +43,10 @@ fist-mbt/reports/moonbit_vectors_full.json
 
 # native 白盒测试的运行时临时目录（测试内创建，测试后残留）
 rhop_native_test/
-# rhop 目录枚举白盒测试（rhop_native_wbtest.mbt:93/133）的运行时临时目录
+# rhop 目录枚举白盒测试（rhop_native_wbtest.mbt:93/133）的运行临时目录
 rhop_list_test/
+# monitor native 文件系统白盒测试（fs_native_wbtest.mbt）的运行临时目录
+monitor_fs_test/
 
 # fist-mbt MCP server 的运行日志（运行时产物，不入库）
 /server.log
@@ -70,6 +72,11 @@ rhop_list_test/
 /test_output.txt
 /test_result.txt
 /async_info.txt
+# 巡检/门禁落盘日志 + IDE 巡检进程 pid 标记（运行时产物，不入库）
+/temp_js.log
+/temp_native.log
+/temp_wasm.log
+/.devco_patrol.pid
 __pycache__/
 temp/
 test-suit/_a5probe/

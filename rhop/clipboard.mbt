@@ -244,7 +244,10 @@ fn rstrip_crlf(text : String) -> String {
   if end == text.length() {
     text
   } else {
-    text[:].to_owned()
+    match text.get_view(end~) {
+      Some(v) => v.to_owned()
+      None => text
+    }
   }
 }
 
@@ -262,7 +265,15 @@ pub impl ClipboardBackend for CommandClipboardBackend with fn name(self) {
 pub impl ClipboardBackend for CommandClipboardBackend with fn read(self) {
   let (code, out, err) = run_command(self.read_argv, "")
   if code != 0 && out == "" {
-    ignore(err)
+    // trait 契约：读失败的原因由 last_read_reason() 承载；旧实现直接 ignore(err)，
+    // 调用方永远只能看到空串，无法区分「空剪贴板」与「读失败」。
+    set_last_read_reason(
+      if err == "" {
+        "剪贴板读取失败（子进程退出码 " + code.to_string() + "）"
+      } else {
+        err
+      },
+    )
     ""
   } else if self.strip_trailing_crlf {
     rstrip_crlf(out)
@@ -434,9 +445,10 @@ pub fn read_clipboard(backend? : &ClipboardBackend) -> String {
       ""
     }
     Some(b) => {
-      let text = ClipboardBackend::read(b)
+      // 先清空再读：后端自身可在失败时写入可诊断原因（见 CommandClipboardBackend::read）；
+      // 旧实现读后才清空，会把后端刚写下的失败原因一并抹掉。
       set_last_read_reason("")
-      text
+      ClipboardBackend::read(b)
     }
   }
 }

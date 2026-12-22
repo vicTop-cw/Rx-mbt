@@ -106,8 +106,56 @@ test "requester: 边界 —— 空 task_id / 重复 task_id / 空库列表" {
   match req.submit("job-dup", payload) {
     Ok(_) => abort("重复 task_id 应被拒绝")
     Err(e) =>
-      assert_true(e.contains("stale_version") || e.contains("镜像库"))
+      // 修复后重复 id 在写 inbox 之前就被拒（可诊断文案「已存在/拒绝重复」）；
+      // 若将来路径回退到镜像库兜底，乐观锁的 stale_version 同样算通过。
+      assert_true(
+        e.contains("已存在") ||
+        e.contains("重复") ||
+        e.contains("stale_version") ||
+        e.contains("镜像库"),
+      )
   }
+  req.close()
+}
+
+///|
+test "requester: 重复 submit 被拒时不得改写已投递的 inbox 信封（回归）" {
+  // 回归：修复前 submit 先写 inbox 文件、后写镜像库；重复 task_id 在镜像库侧
+  // 被乐观锁拒绝（stale_version），但 inbox 文件已被**改写**成新载荷的
+  // Pending v1 —— 调用方拿到 Err，投递通道里却躺着一条从未提交成功的消息。
+  let dir = biz_temp_workspace()
+  let cfg = biz_cfg("send", dir)
+  let req = match @rp.Requester::new(cfg) {
+    Ok(v) => v
+    Err(e) => abort("Requester::new 失败: \{e}")
+  }
+  let first = @json.parse("{\"cmd\":\"echo first\"}") catch {
+    _ => Json::null()
+  }
+  match req.submit("job-dup-inbox", first) {
+    Ok(_) => ()
+    Err(e) => abort("首次 submit 失败: \{e}")
+  }
+  let inbox_file = @rp.rhop_join(
+    @rp.rhop_join(dir, "inbox"),
+    "job-dup-inbox.rhop",
+  )
+  let before = match @rp.rhop_fs_read_text(inbox_file) {
+    Ok(t) => t
+    Err(e) => abort("读 inbox 失败: \{e}")
+  }
+  let second = @json.parse("{\"cmd\":\"echo second\"}") catch {
+    _ => Json::null()
+  }
+  match req.submit("job-dup-inbox", second) {
+    Ok(_) => abort("重复 task_id 应被拒绝")
+    Err(_) => ()
+  }
+  let after = match @rp.rhop_fs_read_text(inbox_file) {
+    Ok(t) => t
+    Err(e) => abort("重复 submit 后读 inbox 失败: \{e}")
+  }
+  assert_eq(after, before)
   req.close()
 }
 

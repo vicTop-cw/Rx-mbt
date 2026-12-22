@@ -330,12 +330,86 @@ test "store · 失效锁回收：未超重试 → RETRY_PENDING，超限 → FAI
       assert_eq(rec.state, @rt.TaskState::RetryPending)
       assert_true(rec.worker_id is None)
       assert_true(rec.last_err is Some(_))
+      // 回收必须**消耗一次重试预算**：否则 retry_count 永远停在 0，
+      // max_retries 这条线永远够不着 ⇒ worker 反复猝死时任务被无限重领。
+      assert_eq(rec.retry_count, 1)
     }
     _ => fail("取 a 失败")
   }
   match @rt.SqliteTaskStore::get_task(store, "b") {
     Ok(Some(rec)) => assert_eq(rec.state, @rt.TaskState::Failed)
     _ => fail("取 b 失败")
+  }
+  @rt.SqliteTaskStore::close(store)
+  ffi_st_rmrf(dir)
+}
+
+///|
+test "store · 已请求取消的任务在锁过期回收时必须落 CANCELLED（不得留僵尸）" {
+  let (store, dir) = open_store("sqlite-local")
+  let now = @rt.utcnow_iso()
+  let t = @rt.TaskRecord::new("cx").with_max_retries(3)
+  assert_eq(@rt.SqliteTaskStore::insert_tasks(store, [t]), Ok(1))
+  // worker 领走（LOCKED），随后上层请求取消（只打标记，等 worker 在安全点停止）
+  let _ = @rt.SqliteTaskStore::claim_next(store, "w1", now, Some(1.0))
+  assert_eq(
+    @rt.SqliteTaskStore::set_cancel_requested(store, "cx", true, now),
+    Ok(true),
+  )
+  // worker 没等到安全点就死了 ⇒ 锁过期。回收时不能把它变回 RETRY_PENDING：
+  // claim_next 过滤 cancel_requested = 0 ⇒ 那条任务永远领不到、也永远不落终态。
+  let future = @rt.iso_add_seconds(now, 7200.0)
+  assert_eq(@rt.SqliteTaskStore::clean_stale_locks(store, future), Ok(1))
+  match @rt.SqliteTaskStore::get_task(store, "cx") {
+    Ok(Some(rec)) => {
+      assert_eq(rec.state, @rt.TaskState::Cancelled)
+      // 取消不是失败，不消耗重试预算
+      assert_eq(rec.retry_count, 0)
+      assert_true(rec.worker_id is None)
+    }
+    _ => fail("取 cx 失败")
+  }
+  // 终态 ⇒ 不可领取
+  match @rt.SqliteTaskStore::claim_next(store, "w2", future, Some(1.0)) {
+    Ok(Some(rec)) => fail("已取消任务不该再被领到: \{rec.task_name}")
+    Ok(None) => ()
+    Err(e) => fail("claim 失败: \{e}")
+  }
+  @rt.SqliteTaskStore::close(store)
+  ffi_st_rmrf(dir)
+}
+
+///|
+test "store · 失效锁反复回收必须耗尽重试预算（无限重领 = 缺陷）" {
+  let (store, dir) = open_store("sqlite-local")
+  let now = @rt.utcnow_iso()
+  let t = @rt.TaskRecord::new("flap").with_max_retries(1)
+  assert_eq(@rt.SqliteTaskStore::insert_tasks(store, [t]), Ok(1))
+  // 第一轮：领走 → 锁过期 → 回收（预算 0 → 1，仍是 RETRY_PENDING）
+  let _ = @rt.SqliteTaskStore::claim_next(store, "w1", now, Some(1.0))
+  let ttl_note = 7200.0
+  let f1 = @rt.iso_add_seconds(now, ttl_note)
+  assert_eq(@rt.SqliteTaskStore::clean_stale_locks(store, f1), Ok(1))
+  match @rt.SqliteTaskStore::get_task(store, "flap") {
+    Ok(Some(rec)) => {
+      assert_eq(rec.state, @rt.TaskState::RetryPending)
+      assert_eq(rec.retry_count, 1)
+    }
+    _ => fail("取 flap 失败")
+  }
+  // 第二轮：再领走 → 再过期 → 预算已用尽（1 >= max_retries=1）⇒ FAILED 而非无限重领
+  let _ = @rt.SqliteTaskStore::claim_next(store, "w2", f1, Some(1.0))
+  let f2 = @rt.iso_add_seconds(f1, ttl_note)
+  assert_eq(@rt.SqliteTaskStore::clean_stale_locks(store, f2), Ok(1))
+  match @rt.SqliteTaskStore::get_task(store, "flap") {
+    Ok(Some(rec)) => assert_eq(rec.state, @rt.TaskState::Failed)
+    _ => fail("取 flap 失败")
+  }
+  // 已 FAILED ⇒ 不再出现在可领队列里（不会无限重领）
+  match @rt.SqliteTaskStore::claim_next(store, "w3", f2, Some(1.0)) {
+    Ok(Some(rec)) => fail("FAILED 任务不该再被领到: \{rec.task_name}")
+    Ok(None) => ()
+    Err(e) => fail("claim 失败: \{e}")
   }
   @rt.SqliteTaskStore::close(store)
   ffi_st_rmrf(dir)
@@ -352,9 +426,15 @@ test "store · apply_task 版本收敛（inserted / updated / ignored）" {
   let higher = { ..base, version: 3, state: @rt.TaskState::Completed, }
   assert_eq(@rt.SqliteTaskStore::apply_task(store, higher), Ok("updated"))
   match @rt.SqliteTaskStore::get_task(store, "v1") {
-    Ok(Some(rec)) => assert_eq(rec.state, @rt.TaskState::Completed)
+    Ok(Some(rec)) => {
+      assert_eq(rec.state, @rt.TaskState::Completed)
+      // 版本必须收敛到对端版本（而非只在旧值上 +1），否则「新者胜」只对 +1 成立
+      assert_eq(rec.version, 3)
+    }
     _ => fail("取 v1 失败")
   }
+  // 收敛后再导入同一新版本 → ignored（幂等）；版本未收敛时这里会再次 updated
+  assert_eq(@rt.SqliteTaskStore::apply_task(store, higher), Ok("ignored"))
   // 低版本 → ignored（不覆盖）
   let lower = { ..base, version: 1, state: @rt.TaskState::Failed, }
   assert_eq(@rt.SqliteTaskStore::apply_task(store, lower), Ok("ignored"))

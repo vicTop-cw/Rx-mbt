@@ -213,6 +213,19 @@ test "clipboard: read/write 注入 fake 后端 + last_read_reason 成功时清�
   assert_eq(@rp.ClipboardBackend::name(backend), "fake")
 }
 
+///|
+/// 诊断契约回归（BUG-51）：trait 文档承诺「读不到返回 ""，失败原因由
+/// last_read_reason() 承载」；命令型后端读失败时必须把原因记进去，不能恒为空串。
+test "clipboard: 命令后端读失败时 last_read_reason 必须可诊断" {
+  let cb = @rp.CommandClipboardBackend::new(
+    "bogus", "[\"rx-mbt-no-such-clipboard-cmd-xyz\"]", "[\"rx-mbt-no-such-clipboard-cmd-xyz\"]",
+    false,
+  )
+  let backend : &@rp.ClipboardBackend = cb
+  assert_eq(@rp.read_clipboard(backend~), "")
+  assert_true(@rp.last_read_reason() != "")
+}
+
 // ---------------------------------------------------------------------------
 // push 语义
 // ---------------------------------------------------------------------------

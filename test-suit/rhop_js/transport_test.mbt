@@ -182,6 +182,22 @@ test "transport · 路径工具：normalize_path 与 join_shared 统一 \"/\"" {
   assert_eq(@rp.normalize_path("a\\b\\c"), "a/b/c")
   assert_eq(@rp.normalize_path("a//b///c"), "a/b/c")
   assert_eq(@rp.normalize_path("E:\\x\\y\\"), "E:/x/y")
+  // UNC 前缀必须保留（回归：折叠成单斜杠会指向当前盘根）
+  assert_eq(@rp.normalize_path("\\\\server\\share\\dir"), "//server/share/dir")
+  assert_eq(
+    @rp.normalize_path("\\\\server\\share\\\\dir\\"),
+    "//server/share/dir",
+  )
+  assert_eq(@rp.normalize_path("//server//share"), "//server/share")
+  // 盘符根必须原样保留：`C:` 在 Windows 上是「C 盘当前目录」，语义完全不同
+  // （归一化把盘符根削成 "C:" 会静默改指向）。
+  assert_eq(@rp.normalize_path("C:/"), "C:/")
+  assert_eq(@rp.normalize_path("E:\\"), "E:/")
+  assert_eq(@rp.normalize_path("C:"), "C:")
+  assert_eq(
+    @rp.join_shared("\\\\server\\share", "f.rhop"),
+    "//server/share/f.rhop",
+  )
   assert_eq(@rp.join_shared("/root", "f.rhop"), "/root/f.rhop")
   assert_eq(@rp.join_shared("/root/", "f.rhop"), "/root/f.rhop")
   assert_eq(@rp.join_shared("/root", "/f.rhop"), "/root/f.rhop")
@@ -297,6 +313,13 @@ test "transport · file_url_to_path 三种形态" {
   assert_eq(@rp.file_url_to_path("file://C:/tmp/rhop"), Ok("C:/tmp/rhop"))
   // 百分号编码
   assert_eq(@rp.file_url_to_path("file:///tmp/a%20b"), Ok("/tmp/a b"))
+  // authority 段是主机名 ⇒ UNC（RFC 8089），不得退化成相对路径
+  assert_eq(
+    @rp.file_url_to_path("file://server/share/x.rhop"),
+    Ok("//server/share/x.rhop"),
+  )
+  // authority 段是 localhost ⇒ 本机路径（与 RFC 8089 一致）
+  assert_eq(@rp.file_url_to_path("file://localhost/tmp/rhop"), Ok("/tmp/rhop"))
   // 缺路径 → Err
   match @rp.file_url_to_path("file://") {
     Err(e) => assert_true(e.contains("缺少路径"))

@@ -84,3 +84,20 @@ test "rhop-js  RhopWatcher 事件侧：混合分隔符路径不重放已存在�
   assert_eq(w.seen.val.length(), 2)
   ffi_wb_rmrf(dir)
 }
+
+///|
+test "rhop-js  relay_wait_port：坏端口文件不无限自旋（超时兜底可达）" {
+  let dir = ffi_wb_mkdtemp("rhop-wb-relay")
+  assert_true(dir != "")
+  let pf = dir + "/port"
+  // 半截 JSON：旧实现在 catch 分支 `continue`，跳过了循环尾部的
+  // sleep + waited 自增 ⇒ 尝试计数永不增长，while 条件永真，进程 100% CPU 死循环。
+  assert_true(ffi_wb_write(pf, "{\"port\": "))
+  let t0 = @env.now()
+  let res = relay_wait_port(pf, 3)
+  let elapsed = @env.now() - t0
+  assert_true(res is Err(_))
+  // 3 次尝试 * 50ms ≈ 150ms；死循环时这里根本执行不到（会挂住）
+  assert_true(elapsed < 3_000UL)
+  ffi_wb_rmrf(dir)
+}

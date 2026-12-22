@@ -19,7 +19,7 @@ pub fn[T, E] Observable::start_with(
     for v in prefix {
       next(v)
     }
-    source_fn({ next, error, complete, interrupt: Ref::Ref(None), })
+    source_fn({ next, error, complete, interrupt: downstream.interrupt, })
   }
   Observable::new(subscribe_fn)
 }
@@ -40,27 +40,56 @@ pub fn[T, E] Observable::concat(
     let complete = downstream.complete
     let done = Ref::Ref(false)
     let stopped = Ref::Ref(false)
+    let source_sub = Ref::Ref(Subscription::empty())
     let other_sub = Ref::Ref(Subscription::empty())
-    let source_sub = source_fn({
-      next,
-      error,
+    // 错误终止（BUG-50）：源一旦 on_error，整条链即终止。旧实现把 error 原样透传，
+    // 既不置 stopped 也不置 done —— 源若随后（违约地）on_completed，concat 仍会
+    // 订阅 other 并在「终止错误」之后继续 next（与 flat_map/switch 收口分叉）。
+    let fail : (E) -> Unit = fn(e : E) {
+      if !done.val && !stopped.val {
+        done.val = true
+        stopped.val = true
+        source_sub.val.dispose()
+        other_sub.val.dispose()
+        error(e)
+      }
+    }
+    let complete_once : () -> Unit = fn() {
+      if !stopped.val {
+        stopped.val = true
+        complete()
+      }
+    }
+    source_sub.val = source_fn({
+      next: fn(v : T) { if !stopped.val { next(v) } },
+      error: fail,
       complete: fn() {
         if !done.val && !stopped.val {
           done.val = true
-          other_sub.val = other_fn({
-            next,
-            error,
-            complete,
-            interrupt: Ref::Ref(None),
+          let sub = other_fn({
+            next: fn(v : T) { if !stopped.val { next(v) } },
+            error: fail,
+            complete: complete_once,
+            interrupt: downstream.interrupt,
           })
+          other_sub.val = sub
+          // 同步 other 可能在 subscribe 期间就报错/完成：报错已置 stopped，
+          // 此时刚拿到的句柄必须立刻释放，不留悬挂订阅。
+          if stopped.val {
+            other_sub.val.dispose()
+          }
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
+    if stopped.val {
+      // 同步源在订阅期间即报错：补一次释放
+      source_sub.val.dispose()
+    }
     Subscription::new(fn() {
       stopped.val = true
       done.val = true
-      source_sub.dispose()
+      source_sub.val.dispose()
       other_sub.val.dispose()
     })
   }
@@ -86,6 +115,23 @@ pub fn[T, E] merge(
 }
 
 ///|
+/// 终止时的统一收口：先唤醒同步源的 interrupt（拦住 iterate / repeat_infinite /
+/// cycle / unfoldr 这类同步无限源的空转），再 dispose 句柄（异步源的取消通道）。
+///
+/// 为什么必须两步：同步源在 `subscribe_fn` 里跑循环，函数返回前根本没有句柄可
+/// dispose；此时只有 interrupt 通道能打断它（与 take / every 等早停操作符同口径）。
+fn stop_subscription(
+  sub : Subscription,
+  interrupt : Ref[(() -> Unit)?],
+) -> Unit {
+  match interrupt.val {
+    Some(stop) => stop()
+    None => ()
+  }
+  sub.dispose()
+}
+
+///|
 /// zip：按位置配对两个流的值，双方都有值时立即发射配对
 pub fn[T, E, U] zip(
   a : Observable[T, E],
@@ -105,8 +151,13 @@ pub fn[T, E, U] zip(
     let done_a = Ref::Ref(false)
     let done_b = Ref::Ref(false)
     let completed = Ref::Ref(false)
+    let interrupt = downstream.interrupt
     let a_sub = Ref::Ref(Subscription::empty())
     let b_sub = Ref::Ref(Subscription::empty())
+    let stop_all : () -> Unit = fn() {
+      stop_subscription(a_sub.val, interrupt)
+      stop_subscription(b_sub.val, interrupt)
+    }
     let try_emit : () -> Unit = fn() {
       // 双方都非空：按到达顺序逐对发射
       while !buf_a.val.is_empty() && !buf_b.val.is_empty() && !completed.val {
@@ -119,8 +170,7 @@ pub fn[T, E, U] zip(
         if (done_a.val && buf_a.val.is_empty()) ||
           (done_b.val && buf_b.val.is_empty()) {
           completed.val = true
-          a_sub.val.dispose()
-          b_sub.val.dispose()
+          stop_all()
           complete()
         }
       }
@@ -128,8 +178,7 @@ pub fn[T, E, U] zip(
     let fail : (E) -> Unit = fn(e : E) {
       if !completed.val {
         completed.val = true
-        a_sub.val.dispose()
-        b_sub.val.dispose()
+        stop_all()
         error(e)
       }
     }
@@ -145,27 +194,30 @@ pub fn[T, E, U] zip(
         done_a.val = true
         try_emit()
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
-    b_sub.val = b_fn({
-      next: fn(v : U) {
-        if !completed.val {
-          buf_b.val.push(v)
+    // a 已在订阅期就终止（空源 / 同步报错）：结果已收口，不得再订阅 b ——
+    // 否则同步无限源 b 会在「无人消费」的保护下空转到死（旧实现即如此）。
+    if !completed.val {
+      b_sub.val = b_fn({
+        next: fn(v : U) {
+          if !completed.val {
+            buf_b.val.push(v)
+            try_emit()
+          }
+        },
+        error: fail,
+        complete: fn() {
+          done_b.val = true
           try_emit()
-        }
-      },
-      error: fail,
-      complete: fn() {
-        done_b.val = true
-        try_emit()
-      },
-      interrupt: Ref::Ref(None),
-    })
+        },
+        interrupt,
+      })
+    }
     try_emit()
     Subscription::new(fn() {
       completed.val = true
-      a_sub.val.dispose()
-      b_sub.val.dispose()
+      stop_all()
     })
   }
   Observable::new(subscribe_fn)
@@ -201,8 +253,16 @@ pub fn[T, E, U] combine_latest(
     let done_a = Ref::Ref(false)
     let done_b = Ref::Ref(false)
     let failed = Ref::Ref(false)
+    let ended = Ref::Ref(false)
+    let interrupt = downstream.interrupt
+    let a_sub = Ref::Ref(Subscription::empty())
+    let b_sub = Ref::Ref(Subscription::empty())
+    let stop_all : () -> Unit = fn() {
+      stop_subscription(a_sub.val, interrupt)
+      stop_subscription(b_sub.val, interrupt)
+    }
     let try_emit : () -> Unit = fn() {
-      if !failed.val {
+      if !ended.val {
         match (last_a.val, last_b.val) {
           (Some(x), Some(y)) => next((x, y))
           _ => ()
@@ -210,23 +270,30 @@ pub fn[T, E, U] combine_latest(
       }
     }
     let maybe_complete : () -> Unit = fn() {
-      if !failed.val && done_a.val && done_b.val {
+      if !ended.val && done_a.val && done_b.val {
+        ended.val = true
         complete()
       }
     }
-    let a_sub = Ref::Ref(Subscription::empty())
-    let b_sub = Ref::Ref(Subscription::empty())
+    // 某源「从未发值就完成」：之后不可能再产生任何组合，结果立即完成（Rx 语义）。
+    let end_if_silent : (Bool) -> Unit = fn(silent : Bool) {
+      if !ended.val && silent {
+        ended.val = true
+        stop_all()
+        complete()
+      }
+    }
     let fail : (E) -> Unit = fn(e : E) {
       if !failed.val {
         failed.val = true
-        a_sub.val.dispose()
-        b_sub.val.dispose()
+        ended.val = true
+        stop_all()
         error(e)
       }
     }
     a_sub.val = a_fn({
       next: fn(v : T) {
-        if !failed.val {
+        if !ended.val {
           last_a.val = Some(v)
           try_emit()
         }
@@ -234,28 +301,43 @@ pub fn[T, E, U] combine_latest(
       error: fail,
       complete: fn() {
         done_a.val = true
+        end_if_silent(
+          match last_a.val {
+            Some(_) => false
+            None => true
+          },
+        )
         maybe_complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
-    b_sub.val = b_fn({
-      next: fn(v : U) {
-        if !failed.val {
-          last_b.val = Some(v)
-          try_emit()
-        }
-      },
-      error: fail,
-      complete: fn() {
-        done_b.val = true
-        maybe_complete()
-      },
-      interrupt: Ref::Ref(None),
-    })
+    // a 已在订阅期就完成且从未发值：结果已收口，不得再订阅 b（同 zip 的收口口径）。
+    if !ended.val {
+      b_sub.val = b_fn({
+        next: fn(v : U) {
+          if !ended.val {
+            last_b.val = Some(v)
+            try_emit()
+          }
+        },
+        error: fail,
+        complete: fn() {
+          done_b.val = true
+          end_if_silent(
+            match last_b.val {
+              Some(_) => false
+              None => true
+            },
+          )
+          maybe_complete()
+        },
+        interrupt,
+      })
+    }
     Subscription::new(fn() {
       failed.val = true
-      a_sub.val.dispose()
-      b_sub.val.dispose()
+      ended.val = true
+      stop_all()
     })
   }
   Observable::new(subscribe_fn)
@@ -278,46 +360,61 @@ pub fn[T, E, U] with_latest_from(
     let init : U? = None
     let last_b = Ref::Ref(init)
     let done = Ref::Ref(false)
+    let interrupt = downstream.interrupt
     let a_sub = Ref::Ref(Subscription::empty())
     let b_sub = Ref::Ref(Subscription::empty())
+    let stop_all : () -> Unit = fn() {
+      stop_subscription(a_sub.val, interrupt)
+      stop_subscription(b_sub.val, interrupt)
+    }
     let fail : (E) -> Unit = fn(e : E) {
       if !done.val {
         done.val = true
-        a_sub.val.dispose()
-        b_sub.val.dispose()
+        stop_all()
         error(e)
+      }
+    }
+    let end : () -> Unit = fn() {
+      if !done.val {
+        done.val = true
+        stop_all()
+        complete()
       }
     }
     b_sub.val = b_fn({
       next: fn(v : U) { last_b.val = Some(v) },
       error: fail,
-      complete: fn() {  },
-      interrupt: Ref::Ref(None),
-    })
-    a_sub.val = a_fn({
-      next: fn(v : T) {
-        if !done.val {
-          match last_b.val {
-            Some(u) => next((v, u))
-            None => ()
-          }
-        }
-      },
-      error: fail,
+      // b 从未发值就完成：之后 a 的每个值都无法配对，结果立即完成（Rx 语义）
       complete: fn() {
-        if !done.val {
-          done.val = true
-          // a 完成即终止：取消 b 订阅，避免热流继续泄漏
-          b_sub.val.dispose()
-          complete()
+        match last_b.val {
+          Some(_) => ()
+          None => end()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
+    // b 已在订阅期就收口（空源 / 同步报错）：不得再订阅 a（无限同步 a 会空转死）。
+    if !done.val {
+      a_sub.val = a_fn({
+        next: fn(v : T) {
+          if !done.val {
+            match last_b.val {
+              Some(u) => next((v, u))
+              None => ()
+            }
+          }
+        },
+        error: fail,
+        complete: fn() {
+          // a 完成即终止：取消 b 订阅，避免热流继续泄漏
+          end()
+        },
+        interrupt,
+      })
+    }
     Subscription::new(fn() {
       done.val = true
-      a_sub.val.dispose()
-      b_sub.val.dispose()
+      stop_all()
     })
   }
   Observable::new(subscribe_fn)
@@ -339,8 +436,13 @@ pub fn[T, E] amb(
     let complete = downstream.complete
     let winner = Ref::Ref(0)
     let done = Ref::Ref(false)
+    let interrupt = downstream.interrupt
     let a_sub = Ref::Ref(Subscription::empty())
     let b_sub = Ref::Ref(Subscription::empty())
+    let stop_all : () -> Unit = fn() {
+      stop_subscription(a_sub.val, interrupt)
+      stop_subscription(b_sub.val, interrupt)
+    }
     a_sub.val = a_fn({
       next: fn(v : T) {
         if !done.val {
@@ -357,56 +459,55 @@ pub fn[T, E] amb(
       error: fn(e : E) {
         if !done.val && winner.val != 2 {
           done.val = true
-          a_sub.val.dispose()
-          b_sub.val.dispose()
+          stop_all()
           error(e)
         }
       },
       complete: fn() {
         if !done.val && winner.val != 2 {
           done.val = true
-          a_sub.val.dispose()
-          b_sub.val.dispose()
+          stop_all()
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
-    b_sub.val = b_fn({
-      next: fn(v : T) {
-        if !done.val {
-          if winner.val == 0 {
-            winner.val = 2
-            // b 胜出：立即取消 a
-            a_sub.val.dispose()
+    // a 已胜出或已终止：b 的胜负已无意义，不得再订阅 ——
+    // 同步无限源 b 一旦被订阅就会在「结果已收口」的保护下空转到死。
+    if !done.val && winner.val == 0 {
+      b_sub.val = b_fn({
+        next: fn(v : T) {
+          if !done.val {
+            if winner.val == 0 {
+              winner.val = 2
+              // b 胜出：立即取消 a
+              a_sub.val.dispose()
+            }
+            if winner.val == 2 {
+              next(v)
+            }
           }
-          if winner.val == 2 {
-            next(v)
+        },
+        error: fn(e : E) {
+          if !done.val && winner.val != 1 {
+            done.val = true
+            stop_all()
+            error(e)
           }
-        }
-      },
-      error: fn(e : E) {
-        if !done.val && winner.val != 1 {
-          done.val = true
-          a_sub.val.dispose()
-          b_sub.val.dispose()
-          error(e)
-        }
-      },
-      complete: fn() {
-        if !done.val && winner.val != 1 {
-          done.val = true
-          a_sub.val.dispose()
-          b_sub.val.dispose()
-          complete()
-        }
-      },
-      interrupt: Ref::Ref(None),
-    })
+        },
+        complete: fn() {
+          if !done.val && winner.val != 1 {
+            done.val = true
+            stop_all()
+            complete()
+          }
+        },
+        interrupt,
+      })
+    }
     Subscription::new(fn() {
       done.val = true
-      a_sub.val.dispose()
-      b_sub.val.dispose()
+      stop_all()
     })
   }
   Observable::new(subscribe_fn)
@@ -438,7 +539,7 @@ pub fn[T, E] Observable::end_with(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -477,13 +578,14 @@ pub fn[T : Eq, E] sequence_equal(
     let done_a = Ref::Ref(false)
     let done_b = Ref::Ref(false)
     let emitted = Ref::Ref(false)
+    let interrupt = downstream.interrupt
     let a_sub = Ref::Ref(Subscription::empty())
     let b_sub = Ref::Ref(Subscription::empty())
     let stop_all : () -> Unit = fn() {
       if !emitted.val {
         emitted.val = true
-        a_sub.val.dispose()
-        b_sub.val.dispose()
+        stop_subscription(a_sub.val, interrupt)
+        stop_subscription(b_sub.val, interrupt)
       }
     }
     let fail : (E) -> Unit = fn(e : E) {
@@ -520,17 +622,20 @@ pub fn[T : Eq, E] sequence_equal(
         done_a.val = true
         try_emit()
       },
-      interrupt: Ref::Ref(None),
+      interrupt,
     })
-    b_sub.val = b_fn({
-      next: fn(v : T) { if !emitted.val { buf_b.val.push(v) } },
-      error: fail,
-      complete: fn() {
-        done_b.val = true
-        try_emit()
-      },
-      interrupt: Ref::Ref(None),
-    })
+    // a 在订阅期就报错：结果已收口，不得再订阅 b（同步无限源 b 会空转到死）。
+    if !emitted.val {
+      b_sub.val = b_fn({
+        next: fn(v : T) { if !emitted.val { buf_b.val.push(v) } },
+        error: fail,
+        complete: fn() {
+          done_b.val = true
+          try_emit()
+        },
+        interrupt,
+      })
+    }
     Subscription::new(fn() { stop_all() })
   }
   Observable::new(subscribe_fn)

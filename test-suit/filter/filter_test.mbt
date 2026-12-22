@@ -314,7 +314,50 @@ test "filter: take_until 触发后源流被取消（回归）" {
     .take_until(trigger.as_observable())
     .subscribe_on_next(fn(v : Int32) { values.val.push(v) })
   src.on_next(1)
-  trigger.on_next(()) // 触发：终止并取消源流
-  src.on_next(2) // 已取消：应被忽略
+  trigger.on_next(()) // 瑙﹀彂锛氱粓姝㈠苟鍙栨秷婧愭祦
+  src.on_next(2) // 宸插彇娑堬細搴旇蹇界暐
   assert_eq(values.val, [1])
+}
+
+///|
+test "filter: skip_until propagates trigger error (regression)" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Array[String]] = Ref::Ref(Array(capacity=0))
+  let trigger : @rx.Observable[Unit, String] = @rx.Observable::error(
+    "trigger-boom",
+  )
+  let src : @rx.Observable[Int32, String] = @rx.Observable::from_iter([1, 2, 3])
+  let _ = src
+    .skip_until(trigger)
+    .subscribe(
+      @rx.Observer::new(
+        fn(v : Int32) { values.val.push(v) },
+        fn(e : String) { errors.val.push(e) },
+        fn() {  },
+      ),
+    )
+  // trigger 报错必须下发给下游并终止：不得静默吞掉后继续丢值
+  assert_eq(errors.val.length(), 1)
+  assert_eq(values.val.length(), 0)
+}
+
+///|
+test "filter: take_until propagates trigger error (regression)" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Array[String]] = Ref::Ref(Array(capacity=0))
+  let trigger : @rx.Observable[Unit, String] = @rx.Observable::error(
+    "trigger-boom",
+  )
+  let src : @rx.Observable[Int32, String] = @rx.Observable::from_iter([1, 2, 3])
+  let _ = src
+    .take_until(trigger)
+    .subscribe(
+      @rx.Observer::new(
+        fn(v : Int32) { values.val.push(v) },
+        fn(e : String) { errors.val.push(e) },
+        fn() {  },
+      ),
+    )
+  assert_eq(errors.val.length(), 1)
+  assert_eq(values.val.length(), 0)
 }

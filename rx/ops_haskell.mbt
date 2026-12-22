@@ -114,6 +114,14 @@ pub fn[T, E] Observable::cycle(values : Array[T]) -> Observable[T, E] {
     let stopped = Ref::Ref(false)
     let finished = Ref::Ref(false)
     observer.interrupt.val = Some(fn() { finished.val = true })
+    // 空数组：Haskell `cycle []` 是**空列表**（惰性求值时即刻结束），不是死循环。
+    // 旧实现在空数组上 `while ... { for v in [] { } }` 既不发射也不置 finished，
+    // take/take_while 的 interrupt 拿不到值因而永不触发 ⇒ 订阅直接 100% CPU
+    // 空转、进程挂死（与 Itor::cycle([]) 立即结束的契约分叉）。
+    if values.is_empty() {
+      observer.on_completed()
+      return Subscription::empty()
+    }
     let wrapped : Observer[T, E] = {
       next: observer.next,
       error: fn(e : E) {
@@ -209,7 +217,7 @@ pub fn[T, E] Observable::reverse(
         next(arr)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -240,7 +248,7 @@ pub fn[T, E] Observable::intersperse(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -276,7 +284,7 @@ pub fn[T, E] Observable::intercalate(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -341,7 +349,7 @@ pub fn[T, E, U, R] Observable::zip_with(
         done_a.val = true
         try_emit()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     b_sub.val = other_fn({
       next: fn(v : U) {
@@ -355,7 +363,7 @@ pub fn[T, E, U, R] Observable::zip_with(
         done_b.val = true
         try_emit()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     try_emit()
     Subscription::new(fn() {
@@ -437,7 +445,7 @@ pub fn[T, E, U, V] Observable::zip3(
         done_a.val = true
         try_emit()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     b_sub.val = b_fn({
       next: fn(v : U) {
@@ -451,7 +459,7 @@ pub fn[T, E, U, V] Observable::zip3(
         done_b.val = true
         try_emit()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     c_sub.val = c_fn({
       next: fn(v : V) {
@@ -465,7 +473,7 @@ pub fn[T, E, U, V] Observable::zip3(
         done_c.val = true
         try_emit()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     try_emit()
     Subscription::new(fn() {
@@ -503,7 +511,7 @@ pub fn[T, E, U] Observable::unzip(
         next((col_a.val, col_b.val))
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -550,7 +558,7 @@ pub fn[T, E] Observable::transpose(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -594,7 +602,7 @@ pub fn[T, E] Observable::span(
         next((prefix, rest))
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -647,7 +655,7 @@ pub fn[T, E] Observable::split_at(
         next((left, right))
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -676,7 +684,7 @@ pub fn[T, E] Observable::partition(
         next((yes.val, no.val))
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -722,7 +730,7 @@ pub fn[T : Eq, E] Observable::not_elem(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -764,7 +772,7 @@ pub fn[T : Eq, E] Observable::delete_first(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -822,7 +830,7 @@ pub fn[T, E] Observable::group_adjacent_by(
         flush()
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -947,7 +955,7 @@ pub fn[T, E, Acc] Observable::foldr(
         next(acc)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -987,7 +995,7 @@ pub fn[T, E, Acc] Observable::scanr(
         next(results)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1023,7 +1031,7 @@ pub fn[T : Mul, E] Observable::product(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1053,7 +1061,7 @@ pub fn[T, E, R] Observable::fold_map(
         next(acc.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1083,7 +1091,7 @@ pub fn[T, E] Observable::sort_by(
         next(arr)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1150,7 +1158,7 @@ fn[T, E] Observable::extreme_by_cmp(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1184,7 +1192,7 @@ pub fn[T, E] Observable::find_indices(
         next(idxs.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1255,7 +1263,7 @@ pub fn[T, E, K : Eq, V] Observable::lookup(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -1319,7 +1327,7 @@ pub fn[T, E] Observable::scanl1(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1363,7 +1371,7 @@ pub fn[T, E] Observable::scanr1(
         next(results)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1402,7 +1410,7 @@ pub fn[T, E] Observable::foldr1(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1433,7 +1441,7 @@ pub fn[T, E, Acc, U] Observable::map_accum_l(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1476,7 +1484,7 @@ pub fn[T, E, Acc, U] Observable::map_accum_r(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1525,7 +1533,7 @@ pub fn[E] Observable::all_true(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -1578,7 +1586,7 @@ pub fn[E] Observable::any_true(
           complete()
         }
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
     Subscription::new(fn() {
       stopped.val = true
@@ -1619,7 +1627,7 @@ pub fn[T, E] Observable::take_while_end(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1659,7 +1667,7 @@ pub fn[T, E] Observable::drop_while_end(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1701,7 +1709,7 @@ pub fn[T, E] Observable::inits(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1742,7 +1750,7 @@ pub fn[T, E] Observable::tails(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1792,7 +1800,7 @@ pub fn[T : Eq, E] Observable::strip_prefix(
         next(rest)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1843,7 +1851,7 @@ pub fn[T : Eq, E] Observable::strip_suffix(
         next(rest)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1882,7 +1890,7 @@ pub fn[T, E] Observable::delete_first_by(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1919,7 +1927,7 @@ pub fn[T : Eq, E] Observable::is_subsequence_of(
         next(i == sub.length())
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1962,7 +1970,7 @@ pub fn[T, E] Observable::nub_by(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1995,7 +2003,7 @@ pub fn[T, E, U, V] Observable::unzip3(
         next((col_t.val, col_u.val, col_v.val))
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -2036,7 +2044,7 @@ pub fn[T : Eq, E] Observable::union(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -2078,7 +2086,7 @@ pub fn[T : Eq, E] Observable::intersect(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -2124,7 +2132,7 @@ pub fn[T : Eq, E] Observable::difference(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -2176,7 +2184,7 @@ pub fn[T, E] Observable::insert_by(
         next(result)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -2246,7 +2254,7 @@ pub fn[E] Observable::unlines(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -2273,7 +2281,7 @@ pub fn[E] Observable::unwords(
         next(buf.val.iter().join(" "))
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)

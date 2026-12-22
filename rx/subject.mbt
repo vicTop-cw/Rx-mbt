@@ -52,13 +52,29 @@ fn[T, E] SubjectState::subscribe(
 }
 
 ///|
+/// 某个 id 是否仍在活体订阅列表里（派发中途退订要让本次派发立即生效）
+fn[T, E] SubjectState::is_live(self : SubjectState[T, E], id : Int32) -> Bool {
+  for entry in self.observers.val {
+    if entry.0 == id {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn[T, E] SubjectState::on_next(self : SubjectState[T, E], value : T) -> Unit {
   if self.stopped.val {
     return
   }
+  // 派发快照只固定"本次要通知谁"，但**每次投递前复核仍在活体列表**：
+  // 先订阅者在 on_next 里 dispose 后面的观察者时，后者不得再收到本次值
+  // （快照直投会让"回调里先退订"静默失效，且退订语义被推迟一轮）。
   let snapshot = self.observers.val.copy()
   for entry in snapshot {
-    entry.1.on_next(value)
+    if self.is_live(entry.0) {
+      entry.1.on_next(value)
+    }
   }
 }
 
@@ -70,10 +86,14 @@ fn[T, E] SubjectState::on_error(self : SubjectState[T, E], err : E) -> Unit {
   self.stopped.val = true
   self.terminal_error.val = Some(err)
   let snapshot = self.observers.val.copy()
-  self.observers.val = Array(capacity=0)
   for entry in snapshot {
-    entry.1.on_error(err)
+    // 终止信号同样尊重"派发中途退订"：先收到的观察者退订后一个时，后者不再收终止
+    if self.is_live(entry.0) {
+      entry.1.on_error(err)
+    }
   }
+  // 终止后清空订阅列表（放在派发之后：清空在前会让 is_live 恒假、终止信号丢失）
+  self.observers.val = Array(capacity=0)
 }
 
 ///|
@@ -84,10 +104,12 @@ fn[T, E] SubjectState::on_completed(self : SubjectState[T, E]) -> Unit {
   self.stopped.val = true
   self.terminal_error.val = None
   let snapshot = self.observers.val.copy()
-  self.observers.val = Array(capacity=0)
   for entry in snapshot {
-    entry.1.on_completed()
+    if self.is_live(entry.0) {
+      entry.1.on_completed()
+    }
   }
+  self.observers.val = Array(capacity=0)
 }
 
 ///|
@@ -207,6 +229,11 @@ pub fn[T, E] BehaviorSubject::on_next(
   self : BehaviorSubject[T, E],
   value : T,
 ) -> Unit {
+  // 已终止的主题：忽略发射（与 ReplaySubject 同口径）；否则 `value()` 会在
+  // 完成/报错之后被迟到 on_next 悄悄改写，读到「终止后从未发生过的值」。
+  if self.state.stopped.val {
+    return
+  }
   self.current.val = Some(value)
   self.state.on_next(value)
 }

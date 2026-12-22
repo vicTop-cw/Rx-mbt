@@ -24,7 +24,7 @@ pub fn[T : Compare, E] Observable::sort(
         next(arr)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -60,7 +60,7 @@ pub fn[T : Compare, E] Observable::top_k(
         next(arr)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -95,7 +95,7 @@ pub fn[T : Compare, E] Observable::bottom_k(
         next(arr)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -122,7 +122,7 @@ pub fn[T, E] Observable::drop_none(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -150,7 +150,7 @@ pub fn[T, E] Observable::fill_none(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -182,7 +182,7 @@ pub fn[T : Compare, E] Observable::clamp(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -204,7 +204,7 @@ pub fn[E] Observable::abs(
       next: fn(v : Double) { if v < 0.0 { next(-v) } else { next(v) } },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)

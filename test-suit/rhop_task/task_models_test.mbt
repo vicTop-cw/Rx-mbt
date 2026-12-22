@@ -516,3 +516,17 @@ test "models · task_columns 覆盖 31 列且 to_dict 键集合一致" {
     _ => fail("to_dict 应返回对象")
   }
 }
+
+///|
+test "models · parse_iso 拒绝溢出 epoch（不得静默饱和到 Int64 上限）" {
+  // 合法 epoch 仍照常解析
+  assert_eq(@rt.parse_iso("1700000000"), Some(1700000000L))
+  assert_eq(@rt.parse_iso("-100"), Some(-100L))
+  // 超出 Int64 可无损表达的 epoch 文本：`to_int64()` 会饱和到 ±Int64 上限，
+  // 让一个伪造的巨大时间戳被当成「很久以后」（锁/心跳永不失效）。
+  // 契约是「无法识别返回 None」——必须显式拒绝，绝不静默改值。
+  assert_eq(@rt.parse_iso("99999999999999999999"), None)
+  assert_eq(@rt.parse_iso("-99999999999999999999"), None)
+  // 年 9999 之后（253402300800）同样落在可表达域外
+  assert_eq(@rt.parse_iso("253402300800"), None)
+}

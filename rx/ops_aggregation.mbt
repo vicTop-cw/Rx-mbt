@@ -23,7 +23,7 @@ pub fn[T, E] Observable::count(self : Observable[T, E]) -> Observable[Int32, E] 
         next(counter.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -56,7 +56,7 @@ pub fn[T, E] count_events(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -84,7 +84,7 @@ pub fn[T, E, Acc] Observable::reduce(
         next(acc.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -120,7 +120,7 @@ pub fn[T, E] Observable::reduce_no_seed(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -146,7 +146,7 @@ pub fn[T, E] Observable::collect(
         next(buf.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -181,7 +181,7 @@ pub fn[T : Add + Default, E] Observable::sum(
         next(acc.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -208,7 +208,7 @@ pub fn[T : Add, E] Observable::sum_direct(
         next(acc.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -235,7 +235,7 @@ pub fn[T, E] Observable::sum_by(
         next(acc.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -267,7 +267,7 @@ pub fn[E] Observable::average(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -308,7 +308,7 @@ pub fn[T, E] Observable::average_by(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -343,7 +343,7 @@ pub fn[T : Compare, E] Observable::minimum(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -379,7 +379,7 @@ pub fn[T, E] Observable::minimum_by(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -413,7 +413,7 @@ pub fn[T : Compare, E] Observable::maximum(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -457,7 +457,7 @@ pub fn[T, E] Observable::maximum_by(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -517,7 +517,7 @@ pub fn[E] median(source : Observable[Double, E]) -> Observable[Double, E] {
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -555,7 +555,7 @@ pub fn[E] variance(source : Observable[Double, E]) -> Observable[Double, E] {
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -593,7 +593,7 @@ pub fn[E] std(source : Observable[Double, E]) -> Observable[Double, E] {
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -628,7 +628,7 @@ pub fn[E] quantile(
         }
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -654,7 +654,7 @@ pub fn[T : Hash + Eq, E] n_unique(
         next(set.val.length())
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -696,7 +696,7 @@ pub fn[T : Compare, E] arg_min(
         next(best_idx.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -738,7 +738,7 @@ pub fn[T : Compare, E] arg_max(
         next(best_idx.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -774,7 +774,7 @@ pub fn[T : Mul, E] Observable::cum_prod(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -802,7 +802,7 @@ pub fn[E] Observable::cum_mean(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -829,7 +829,7 @@ pub fn[T : Add + Default, E] Observable::cum_sum(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -862,7 +862,7 @@ pub fn[T : Compare, E] Observable::cum_min(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -895,7 +895,7 @@ pub fn[T : Compare, E] Observable::cum_max(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -929,7 +929,7 @@ pub fn[E] Observable::rolling_sum(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -963,7 +963,7 @@ pub fn[E] Observable::rolling_mean(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1005,7 +1005,7 @@ pub fn[T : Compare, E] Observable::rolling_min(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1047,7 +1047,7 @@ pub fn[T : Compare, E] Observable::rolling_max(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1078,7 +1078,7 @@ pub fn[T, E] Observable::rolling_count(
       },
       error,
       complete,
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1106,7 +1106,7 @@ pub fn[T, E, K : Hash + Eq, V] Observable::to_map(
         next(map.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)
@@ -1132,7 +1132,7 @@ pub fn[T : Hash + Eq, E] Observable::to_set(
         next(set.val)
         complete()
       },
-      interrupt: Ref::Ref(None),
+      interrupt: downstream.interrupt,
     })
   }
   Observable::new(subscribe_fn)

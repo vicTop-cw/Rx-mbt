@@ -126,21 +126,41 @@ pub fn RelayServer::start(self : RelayServer) -> Result[Unit, String] {
   // `端口文件内容不是合法 JSON: `），而不是继续等 —— 这是**假失败**。
   // 现在：内容不可解析 == 还没准备好，继续轮询；只有超时才报错，并带上最后观察到的内容便于诊断。
   // 根因侧同步修：子进程改为「tmp + rename」原子写端口文件（见 ffi_relay_spawn 里的脚本）。
+  match relay_wait_port(pf, 100) {
+    Ok(p) => {
+      self.port = p
+      Ok(())
+    }
+    Err(e) => {
+      let _ = self.stop()
+      Err(e)
+    }
+  }
+}
+
+///|
+/// 轮询端口文件，直到读出正数端口或耗尽尝试次数（每次间隔 50ms）。
+///
+/// **每次尝试都必须走完「睡眠 + 计数」**：解析失败属于「还没准备好」，
+/// 若在此处 `continue` 掉循环尾部，尝试计数永不增长 ⇒ `while waited < max_attempts`
+/// 永假不成，5 秒超时形同虚设，进程在坏内容上 100% CPU 死循环。
+fn relay_wait_port(pf : String, max_attempts : Int32) -> Result[Int32, String] {
   let mut waited = 0
   let mut last_seen = ""
-  while waited < 100 {
+  while waited < max_attempts {
     if fs_path_exists(pf) {
       match fs_read_text(pf) {
         Ok(t) => {
           let text = t.trim().to_owned()
           if text != "" {
             last_seen = text
-            let parsed = @json.parse(text) catch { _ => continue }
+            // 解析失败 == 还没准备好（半截写入），**不能** continue：
+            // 循环尾部还有 sleep + 计数，跳过它们会让 while 条件永真。
+            let parsed = @json.parse(text) catch { _ => Json::null() }
             match parsed {
               { "port": Number(p, ..), .. } =>
                 if p.to_int() > 0 {
-                  self.port = p.to_int()
-                  return Ok(())
+                  return Ok(p.to_int())
                 }
               _ => ()
             }
@@ -152,14 +172,13 @@ pub fn RelayServer::start(self : RelayServer) -> Result[Unit, String] {
     sleep_ms(50)
     waited = waited + 1
   }
-  let _ = self.stop()
   if last_seen == "" {
     Err(
-      "rhop relay: 等待中转服务就绪超时（5s 内未拿到监听端口）",
+      "rhop relay: 等待中转服务就绪超时（\{max_attempts} 次尝试内未拿到监听端口）",
     )
   } else {
     Err(
-      "rhop relay: 等待中转服务就绪超时（5s 内未拿到监听端口）；最后一次读到: " +
+      "rhop relay: 等待中转服务就绪超时（\{max_attempts} 次尝试内未拿到监听端口）；最后一次读到: " +
       last_seen,
     )
   }

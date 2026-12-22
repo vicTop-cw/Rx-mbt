@@ -81,6 +81,33 @@ test "queue · 提交时加密载荷 + 解密还原 + sha 完整性" {
 }
 
 ///|
+/// 完整性/可诊断回归（BUG-49）：payload_enc 是 fernet 信封但解不开时
+/// （无密钥 / 密文被篡改）必须返回 Err，绝不能把信封本身当明文载荷返回。
+test "queue · 不可解密的密文信封必须 Err（不得按明文返回）" {
+  let env_text = "{\"v\": 1, \"alg\": \"fernet\", \"ct\": \"AAAA\"}"
+  // ① 无密钥：无法解密 ⇒ Err
+  let (q_no_key, dir1) = open_queue(false, 65536)
+  let rec1 = @rt.TaskRecord::new("no-key").with_payload(env_text, "")
+  match @rt.TaskQueue::decrypt_payload(q_no_key, rec1) {
+    Err(_) => ()
+    Ok(j) =>
+      fail("无密钥时不得把信封当明文：\{Json::stringify(j)}")
+  }
+  @rt.TaskQueue::close(q_no_key)
+  ffi_qt_rmrf(dir1)
+  // ② 有密钥但密文被篡改（BAD_TOKEN）⇒ Err
+  let (q, dir2) = open_queue(true, 65536)
+  let rec2 = @rt.TaskRecord::new("tampered").with_payload(env_text, "")
+  match @rt.TaskQueue::decrypt_payload(q, rec2) {
+    Err(_) => ()
+    Ok(j) =>
+      fail("密文损坏时不得把信封当明文：\{Json::stringify(j)}")
+  }
+  @rt.TaskQueue::close(q)
+  ffi_qt_rmrf(dir2)
+}
+
+///|
 test "queue · 无密钥时载荷以明文存（不假装加密）" {
   let (q, dir) = open_queue(false, 65536)
   assert_false(@rt.TaskQueue::crypto_enabled(q))
@@ -193,6 +220,45 @@ test "queue · 结果超限截断（带 __truncated__ 标记）" {
 }
 
 ///|
+test "queue · 加密结果超限：截断必须发生在明文侧（密文截断 = 解不开）" {
+  let (q, dir) = open_queue(true, 40)
+  let now = @rt.utcnow_iso()
+  assert_eq(
+    @rt.TaskQueue::submit(q, [@rt.TaskRecord::new("sealed-big")], now),
+    Ok(1),
+  )
+  let _ = @rt.TaskQueue::claim(q, "w1", now)
+  let _ = @rt.TaskQueue::mark_running(q, "sealed-big", now)
+  let long = Json::string("y".repeat(500))
+  assert_eq(@rt.TaskQueue::mark_done(q, "sealed-big", long, now), Ok(true))
+  let rec = match @rt.TaskQueue::store_of(q).get_task("sealed-big") {
+    Ok(Some(v)) => v
+    _ => fail("sealed-big 丢失")
+  }
+  match rec.back_info {
+    Some(back) => {
+      // 结果开了 encrypt_result ⇒ back_info 必须是**完整信封**
+      let crypto = @rp.RhopCrypto::from_key("queue-test-key")
+      let r = crypto.decrypt_verify(back)
+      assert_true(r.ok)
+      match r.payload {
+        Some(p) => {
+          let text = Json::stringify(p)
+          // 截断标记必须能读到（旧实现截的是密文 ⇒ 解不开、标记全丢）
+          assert_true(text.contains("\"truncated\":true"))
+          assert_true(text.contains("truncate_hint"))
+          assert_true(text.contains("result_head"))
+        }
+        None => fail("截断结果应可解密出 JSON")
+      }
+    }
+    None => fail("back_info 应有截断结果")
+  }
+  @rt.TaskQueue::close(q)
+  ffi_qt_rmrf(dir)
+}
+
+///|
 test "queue · 失败与重试（含超限返回 false）" {
   let (q, dir) = open_queue(false, 65536)
   let now = @rt.utcnow_iso()
@@ -264,6 +330,34 @@ test "queue · 取消：未开跑直接 CANCELLED；运行中只打标记" {
 }
 
 ///|
+test "queue · 终态任务取消必须报错（不能谎报已取消）" {
+  let (q, dir) = open_queue(false, 65536)
+  let now = @rt.utcnow_iso()
+  assert_eq(
+    @rt.TaskQueue::submit(q, [@rt.TaskRecord::new("done1")], now),
+    Ok(1),
+  )
+  let _ = @rt.TaskQueue::claim(q, "w1", now)
+  let _ = @rt.TaskQueue::mark_running(q, "done1", now)
+  assert_eq(@rt.TaskQueue::mark_done(q, "done1", Json::null(), now), Ok(true))
+  // 已完成的任务「取消成功」是假承诺：状态不会变，cancel_requested 也无意义
+  match @rt.TaskQueue::cancel(q, "done1", now) {
+    Err(e) => assert_true(e.contains("终态") || e.contains("不可取消"))
+    Ok(_) => fail("对已完成任务取消应当 Err")
+  }
+  // 库里状态与取消标记都不该被动过
+  match @rt.TaskQueue::store_of(q).get_task("done1") {
+    Ok(Some(r)) => {
+      assert_eq(r.state, @rt.TaskState::Completed)
+      assert_false(r.cancel_requested)
+    }
+    _ => fail("done1 丢失")
+  }
+  @rt.TaskQueue::close(q)
+  ffi_qt_rmrf(dir)
+}
+
+///|
 test "queue · 状态计数与列表" {
   let (q, dir) = open_queue(false, 65536)
   let now = @rt.utcnow_iso()
@@ -292,6 +386,134 @@ test "queue · 状态计数与列表" {
     Err(e) => fail("list: \{e}")
   }
   assert_eq(locked.length(), 1)
+  @rt.TaskQueue::close(q)
+  ffi_qt_rmrf(dir)
+}
+
+///|
+/// 读 back_info 的截断摘要字段（result_head / result_bytes）。
+fn qt_parse_back(back : String) -> Json raise {
+  @json.parse(back) catch {
+    _ => fail("back_info 不是合法 JSON: \{back}")
+  }
+}
+
+///|
+test "queue · 结果截断按 UTF-8 字节预算（CJK 不得 3 倍超限）" {
+  // 预算 10 字节；CJK 每字符 3 字节 ⇒ 旧实现按「字符数」判，10 个字符（30 字节）
+  // 会被原样当 head，把「10 字节」预算放宽 3 倍。
+  let (q, dir) = open_queue(false, 10)
+  let now = @rt.utcnow_iso()
+  assert_eq(@rt.TaskQueue::submit(q, [@rt.TaskRecord::new("cjk")], now), Ok(1))
+  let _ = @rt.TaskQueue::claim(q, "w1", now)
+  let _ = @rt.TaskQueue::mark_running(q, "cjk", now)
+  let _ = @rt.TaskQueue::mark_done(
+    q,
+    "cjk",
+    Json::string("中文中文中文中文中文中文"),
+    now,
+  )
+  let done = match @rt.TaskQueue::store_of(q).get_task("cjk") {
+    Ok(Some(v)) => v
+    _ => fail("任务丢失")
+  }
+  let back = match done.back_info {
+    Some(v) => v
+    None => fail("back_info 应有截断摘要")
+  }
+  let parsed = qt_parse_back(back)
+  match parsed {
+    { "truncated": True, "result_head": String(head), .. } => {
+      let head_bytes = @rp.bytes_of_utf8(head).length()
+      // 头部必须是合法 UTF-8 且不超过字节预算；且不得是整段原文（旧实现回落整段）
+      assert_true(head_bytes <= 10)
+      assert_true(head != "中文中文中文中文中文中文")
+    }
+    _ => fail("截断摘要缺少 truncated/result_head")
+  }
+  @rt.TaskQueue::close(q)
+  ffi_qt_rmrf(dir)
+}
+
+///|
+test "queue · 结果截断不得在代理对中间切断（也不得回落整段原文）" {
+  // 预算 5 字节；"😀" 4 字节且占 2 个 UTF-16 码元。旧实现在码元 5 处切片
+  // （代理对中间）→ get_view 返回 None → result_head 回落成**整段原文**。
+  let (q, dir) = open_queue(false, 5)
+  let now = @rt.utcnow_iso()
+  assert_eq(
+    @rt.TaskQueue::submit(q, [@rt.TaskRecord::new("emoji")], now),
+    Ok(1),
+  )
+  let _ = @rt.TaskQueue::claim(q, "w1", now)
+  let _ = @rt.TaskQueue::mark_running(q, "emoji", now)
+  let _ = @rt.TaskQueue::mark_done(
+    q,
+    "emoji",
+    Json::string("😀😀😀😀😀😀"),
+    now,
+  )
+  let done = match @rt.TaskQueue::store_of(q).get_task("emoji") {
+    Ok(Some(v)) => v
+    _ => fail("任务丢失")
+  }
+  let back = match done.back_info {
+    Some(v) => v
+    None => fail("back_info 应有截断摘要")
+  }
+  match qt_parse_back(back) {
+    { "truncated": True, "result_head": String(head), .. } => {
+      let head_bytes = @rp.bytes_of_utf8(head).length()
+      assert_true(head_bytes <= 5)
+      assert_true(head != "😀😀😀😀😀😀")
+      // 头部本身可无损往返（没有半个代理对残留）
+      let roundtrip = @rp.utf8_text(@rp.bytes_of_utf8(head))
+      assert_eq(roundtrip, head)
+    }
+    _ => fail("截断摘要缺少 truncated/result_head")
+  }
+  @rt.TaskQueue::close(q)
+  ffi_qt_rmrf(dir)
+}
+
+///|
+test "queue · submit 必须校验记录：非法 timeout/重试参数不得落库" {
+  let (q, dir) = open_queue(false, 65536)
+  let now = @rt.utcnow_iso()
+  // ① timeout_min=0：claim_next 会算出租约 0 秒（立刻过期、被反复回收）
+  match
+    @rt.TaskQueue::submit(
+      q,
+      [@rt.TaskRecord::new("bad_timeout").with_timeout_min(0.0)],
+      now,
+    ) {
+    Err(e) => assert_true(e.contains("timeout_min"))
+    Ok(_) => fail("timeout_min=0 的提交应当被拒")
+  }
+  // ② timeout_min=Infinity：租约 = Inf*60 → 锁到期时间饱和到 Int64 上限，
+  //    clean_stale_locks 永远判不到过期（任务被永久占住）。
+  let inf : Double = 1.0 / 0.0
+  match
+    @rt.TaskQueue::submit(
+      q,
+      [@rt.TaskRecord::new("bad_inf").with_timeout_min(inf)],
+      now,
+    ) {
+    Err(e) => assert_true(e.contains("timeout_min"))
+    Ok(_) => fail("timeout_min=Inf 的提交应当被拒")
+  }
+  // ③ retry_count 超过 max_retries：状态机从第一天起就是越界的
+  let bad_retry = {
+    ..@rt.TaskRecord::new("bad_retry"),
+    retry_count: 5,
+    max_retries: 3,
+  }
+  match @rt.TaskQueue::submit(q, [bad_retry], now) {
+    Err(e) => assert_true(e.contains("max_retries"))
+    Ok(_) => fail("retry_count 越界的提交应当被拒")
+  }
+  // 合法记录不受影响
+  assert_eq(@rt.TaskQueue::submit(q, [@rt.TaskRecord::new("good")], now), Ok(1))
   @rt.TaskQueue::close(q)
   ffi_qt_rmrf(dir)
 }

@@ -275,3 +275,207 @@ test "interval_on 按周期发射递增计数" {
   clock.advance(10L)
   assert_eq(values.val, [0L, 1L, 2L])
 }
+
+///|
+test "BehaviorSubject 终止后 on_next 不再改写当前值（回归）" {
+  let s : @rx.BehaviorSubject[Int32, Unit] = @rx.BehaviorSubject::with_value(1)
+  s.on_completed()
+  s.on_next(2) // 已终止：应整体忽略，不得悄悄改写 value()
+  match s.value() {
+    Some(v) => assert_eq(v, 1)
+    None => fail("终止后 value() 不应变 None")
+  }
+}
+
+///|
+test "delay_on 源报错后丢弃挂起延迟值（回归：error 未终止流）" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Int32] = Ref::Ref(0)
+  let clock = @rx.Clock::new()
+  let src : @rx.Observable[Int32, String] = @rx.Observable::new(fn(
+    obs : @rx.Observer[Int32, String],
+  ) -> @rx.Subscription {
+    obs.on_next(1)
+    obs.on_error("boom")
+    obs.on_next(2)
+    @rx.Subscription::empty()
+  })
+  let _ = src
+    .delay_on(clock, 10L)
+    .subscribe(
+      @rx.Observer::new(
+        fn(v : Int32) { values.val.push(v) },
+        fn(_e : String) { errors.val = errors.val + 1 },
+        fn() {  },
+      ),
+    )
+  clock.advance(10L)
+  assert_eq(errors.val, 1)
+  assert_eq(values.val, [])
+}
+
+///|
+test "debounce_on 源报错后不 flush 挂起值（回归：终止后迟到 next）" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Int32] = Ref::Ref(0)
+  let clock = @rx.Clock::new()
+  let src : @rx.Observable[Int32, String] = @rx.Observable::new(fn(
+    obs : @rx.Observer[Int32, String],
+  ) -> @rx.Subscription {
+    obs.on_next(1)
+    obs.on_error("boom")
+    @rx.Subscription::empty()
+  })
+  let _ = src
+    .debounce_on(clock, 10L)
+    .subscribe(
+      @rx.Observer::new(
+        fn(v : Int32) { values.val.push(v) },
+        fn(_e : String) { errors.val = errors.val + 1 },
+        fn() {  },
+      ),
+    )
+  clock.advance(10L)
+  assert_eq(errors.val, 1)
+  assert_eq(values.val, [])
+}
+
+///|
+test "timeout_on 源报错后不再发第二次终止错误（回归）" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Int32] = Ref::Ref(0)
+  let clock = @rx.Clock::new()
+  let src : @rx.Observable[Int32, Int32] = @rx.Observable::new(fn(
+    obs : @rx.Observer[Int32, Int32],
+  ) -> @rx.Subscription {
+    obs.on_error(7)
+    @rx.Subscription::empty()
+  })
+  let _ = src
+    .timeout_on(clock, 50L)
+    .subscribe(
+      @rx.Observer::new(
+        fn(v : Int32) { values.val.push(v) },
+        fn(_e : Int32) { errors.val = errors.val + 1 },
+        fn() {  },
+      ),
+    )
+  // 源已报错终止；推进时钟越过超时点不应再发默认错误
+  clock.advance(100L)
+  assert_eq(errors.val, 1)
+  assert_eq(values.val, [])
+}
+
+///|
+test "sample_on 源报错后停止采样（回归：终止后仍吐值）" {
+  let values : Ref[Array[Int32]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Int32] = Ref::Ref(0)
+  let clock = @rx.Clock::new()
+  let src : @rx.Observable[Int32, String] = @rx.Observable::new(fn(
+    obs : @rx.Observer[Int32, String],
+  ) -> @rx.Subscription {
+    obs.on_next(7)
+    obs.on_error("boom")
+    @rx.Subscription::empty()
+  })
+  let _ = src
+    .sample_on(clock, 10L)
+    .subscribe(
+      @rx.Observer::new(
+        fn(v : Int32) { values.val.push(v) },
+        fn(_e : String) { errors.val = errors.val + 1 },
+        fn() {  },
+      ),
+    )
+  clock.advance(10L)
+  clock.advance(10L)
+  assert_eq(errors.val, 1)
+  assert_eq(values.val, [])
+}
+
+///|
+test "buffer_time_on: source error stops the tick timer (regression)" {
+  let chunks : Ref[Array[Array[Int32]]] = Ref::Ref(Array(capacity=0))
+  let errors : Ref[Int32] = Ref::Ref(0)
+  let clock = @rx.Clock::new()
+  let src : @rx.Observable[Int32, String] = @rx.Observable::new(fn(
+    obs : @rx.Observer[Int32, String],
+  ) -> @rx.Subscription {
+    obs.on_next(1)
+    obs.on_error("boom")
+    @rx.Subscription::empty()
+  })
+  let _ = src
+    .buffer_time_on(clock, 10L)
+    .subscribe(
+      @rx.Observer::new(
+        fn(chunk : Array[Int32]) { chunks.val.push(chunk) },
+        fn(_e : String) { errors.val = errors.val + 1 },
+        fn() {  },
+      ),
+    )
+  clock.advance(10L)
+  clock.advance(20L)
+  assert_eq(errors.val, 1)
+  // error 后不得再吐批次（否则等于「终止之后还有值」）
+  assert_eq(chunks.val.length(), 0)
+}
+
+///|
+test "window_on: source error stops the tick timer (regression)" {
+  let windows : Ref[Int32] = Ref::Ref(0)
+  let errors : Ref[Int32] = Ref::Ref(0)
+  let clock = @rx.Clock::new()
+  let src : @rx.Observable[Int32, String] = @rx.Observable::new(fn(
+    obs : @rx.Observer[Int32, String],
+  ) -> @rx.Subscription {
+    obs.on_next(1)
+    obs.on_error("boom")
+    @rx.Subscription::empty()
+  })
+  let _ = src
+    .window_on(clock, 10L)
+    .subscribe(
+      @rx.Observer::new(
+        fn(_w : @rx.Observable[Int32, String]) { windows.val = windows.val + 1 },
+        fn(_e : String) { errors.val = errors.val + 1 },
+        fn() {  },
+      ),
+    )
+  clock.advance(10L)
+  clock.advance(20L)
+  assert_eq(errors.val, 1)
+  assert_eq(windows.val, 0)
+}
+
+///|
+test "retry_with_backoff: 退避延迟不得因位移溢出回绕成负数（重试风暴）" {
+  let clock = @rx.Clock::new()
+  let attempts : Ref[Int32] = Ref::Ref(0)
+  let src : @rx.Observable[Int32, String] = @rx.Observable::new(fn(
+    obs : @rx.Observer[Int32, String],
+  ) -> @rx.Subscription {
+    attempts.val = attempts.val + 1
+    obs.on_error("boom")
+    @rx.Subscription::empty()
+  })
+  let _ = src
+    .retry_with_backoff_on(clock, 1L)
+    .subscribe(
+      @rx.Observer::new(fn(_v : Int32) {  }, fn(_e : String) {  }, fn() {  }),
+    )
+  // 订阅即第 1 次尝试并排出 delay=1；按 1,2,4,...,2^30 推时钟，
+  // 共 31 拍 ⇒ 第 32 次尝试（其退避延迟是 2^31 这一档）。
+  assert_eq(attempts.val, 1)
+  let mut delay = 1L
+  for _ in 0..<31 {
+    clock.advance(delay)
+    delay = delay * 2L
+  }
+  assert_eq(attempts.val, 32)
+  // 第 32 次尝试的延迟若按 Int32 位移算出 1 << 31 = -2147483648，
+  // 定时器到期时刻会落在此前（负数延迟）⇒ advance(1) 立刻再触发一次重试。
+  // 正确实现必须让这一档延迟保持为正（饱和/封顶），advance(1) 不得触发新尝试。
+  clock.advance(1L)
+  assert_eq(attempts.val, 32)
+}

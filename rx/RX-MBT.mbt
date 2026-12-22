@@ -7,7 +7,18 @@
 /// 观察者：承载三个回调（on_next / on_error / on_completed）
 /// `interrupt` 是同步源与下游之间的中断通道（Ref 引用共享）：
 /// 同步无限源（iterate / repeat_infinite / cycle / unfoldr）在订阅时
-/// 把"停止函数"写入 interrupt，take / take_while 取够后调用它中断同步循环。
+/// 把"停止函数"写入 interrupt，下游取够值后调用它中断同步循环。
+///
+/// 谁用这条通道：
+///   - 产出侧：上面 4 个同步无限源（唯一写 `interrupt.val` 的地方）；
+///   - 消费侧：`take` / `take_while` 以及全部早停类操作符
+///     （`first(predicate)` / `contains` / `element_at` / `sample_first` /
+///     `take_until_data` / `every` / `some` / `find` / `find_index`）——它们早停时
+///     优先调用该函数，没有该通道（异步源）才退回 `dispose` 上游订阅；
+///   - 中间层：其余操作符统一把 `downstream.interrupt` 原样传给上游，
+///     让通道穿过 `map` / `filter` / `tap` / `scan` 等中间层到达同步源。
+///     丢掉这条引用（写成 `Ref::Ref(None)`）会让整条链在无限同步源上永不停止
+///     （100% CPU 空转，见 BUG-43）。
 pub struct Observer[T, E] {
   next : (T) -> Unit
   error : (E) -> Unit
