@@ -55,7 +55,7 @@ You can browse and install extra skills here:
   `moon coverage analyze > uncovered.log` to see which parts of your code are
   not covered by tests.
 
-## 本仓验证链（巡检基线 2026-12-20，moon 0.1.20261207）
+## 本仓验证链（验收核验 2026-12-29，moon 0.1.20261207）
 
 按顺序跑，任一步红就停下修：
 

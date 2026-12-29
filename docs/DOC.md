@@ -1,10 +1,10 @@
 # RX-MBT API 文档
 
 > 本文档由 `rx/pkg.generated.mbti`（`moon info` 生成）与源码注释整理，列出全部公开 API 的签名与语义说明。
-> 库版本：`vicTop-cw/RX-MBT@0.4.8`　工具链：`moon 0.1.20261104`　编译目标：`wasm`（rhop 相关 API 另见各条目标标注）
+> 库版本：`vicTop-cw/RX-MBT@0.5.1`　工具链：`moon 0.1.20261207`　编译目标：`wasm`（rhop 相关 API 另见各条目标标注）
 >
-> 2026-11-26 四步门禁实测：`moon check` 0 errors（含 `--target wasm-gc` 0 errors）；项目级 **wasm 638 / js 893 / native 675** 全绿；
-> C4 终态（2026-11-15）：互操作 `verify_interop.py --strict --require-negative` **47/47 PASS**；生成物 determinism PASS（产物已 untrack）。
+> 2026-12-29 验收核验：`moon check` 0 errors（含 `--target wasm-gc` 0 errors，存量告警不计失败）；项目级 **wasm 695 / js 969 / native 747** 全绿（各 7 例 `#skip` / 0 failed）；
+> C4 终态（2026-11-15，历史快照）：互操作 `verify_interop.py --strict --require-negative` **47/47 PASS**；生成物 determinism PASS（产物已 untrack）。
 
 ## 目录
 

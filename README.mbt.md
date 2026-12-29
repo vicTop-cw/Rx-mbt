@@ -53,11 +53,11 @@ fn main {
 ## 启动与测试
 
 ```bash
-moon check      # 类型检查（零警告零错误）
+moon check      # 类型检查（0 errors；存量告警见 AGENTS 验证链）
 moon test       # 运行全部测试
 ```
 
-> 完整的 API 签名与语义说明见 [DOC.md](DOC.md)（按分类整理的全部公开 API）。
+> 完整的 API 签名与语义说明见 [DOC.md](docs/DOC.md)（按分类整理的全部公开 API）。
 
 ### 版本与测试环境
 
@@ -65,15 +65,27 @@ moon test       # 运行全部测试
 
 | 项目 | 值 |
 |---|---|
-| MoonBit 工具链 | `moon 0.1.20261016 (1af328f 2026-10-16)`（`moon version` 输出） |
+| MoonBit 工具链 | `moon 0.1.20261207 (454d7df 2026-12-07)`（`moon version` 输出） |
 | 操作系统 | Windows 11（PowerShell 7 / Windows PowerShell 5.1 均可运行脚本） |
 | 编译目标 | `wasm`（`preferred_target = "wasm"`，见 `moon.mod`） |
 | 测试后端 | `moon test` 默认 wasm 后端；监控 / rhop 相关测试在 `js` 与 `native` 目标 |
-| 库版本 | `vicTop-cw/RX-MBT@0.4.0`（`moon.mod` 的 `version` 字段） |
-| 测试数量 | 全模块 **wasm 612 / js 825 / native 612**（2026-10-28 C3 快照，Windows 与 WSL 逐字一致）；rx 核心套件见 `TEST_REPORT.md`，rhop 明细见下方 rhop 章节与矩阵 |
+| 库版本 | `vicTop-cw/RX-MBT@0.5.1`（`moon.mod` 的 `version` 字段） |
+| 测试数量 | 全模块 **native 747 / js 969 / wasm 695**（用例总数，各含 7 例 `#skip`；2026-12-29 验收核验实测，三目标均 0 失败）；rhop 明细见下方 rhop 章节与矩阵 |
 | 基准测试 | `test-suit/bench`（`#skip` 默认跳过，`moon test -g "bench"` 运行） |
 
-> 工具链版本以 `moon version` 输出为准。要求 `moon >= 0.1.20260724`（本项目使用了较新的 `moon.mod` / `moon.pkg` 语法与 Feature flags：`rr_moon_mod, rr_moon_pkg`）。
+> 工具链版本以 `moon version` 输出为准。版本地板要求 `moon >= 0.1.20260724`（本项目使用了较新的 `moon.mod` / `moon.pkg` 语法与 Feature Flags：`rr_moon_mod, rr_moon_pkg`）；当前巡检基线为 `0.1.20261207`（2026-12-29 验收核验全量门禁实测通过）。
+>
+> **native 测试需先让加载器找到 vendor SQLite DLL**：`moon test --target native` 直接跑会以
+> `exit code 0xc0000135 (STATUS_DLL_NOT_FOUND)` 失败（测试二进制链接 `sqlite/vendor/sqlite3.lib`，
+> 运行时加载 `sqlite3.dll`）。两条等价做法：
+>
+> ```powershell
+> $env:PATH = "$PWD\sqlite\vendor;$env:PATH"; moon test --target native   # PowerShell
+> ```
+>
+> ```bash
+> bash scripts/test_all.sh    # 跨平台总入口，内部自动前置 sqlite/vendor 再跑三目标
+> ```
 
 ### 测试报告
 
@@ -87,8 +99,11 @@ powershell -ExecutionPolicy Bypass -File scripts/gen_test_report.ps1
 
 | 文件 | 说明 |
 |---|---|
-| `TEST_REPORT.md` | 测试环境、汇总统计、按包分类的完整测试清单 |
-| `TEST_REPORT.json` | 机器可读报告（供 CI / 对比脚本消费） |
+| `TEST_REPORT.md` | 测试环境、汇总统计、按包分类的完整测试清单（**按需生成**，不随仓库分发） |
+| `TEST_REPORT.json` | 机器可读报告（供 CI / 对比脚本消费，同上按需生成） |
+
+> 这两个文件是生成物而不是仓库事实源：全新克隆后它们不存在，`.gitignore` 也未跟踪；
+> 需要权威读数时先跑上面的脚本，或直接看 `moon test` 的 `Total tests / passed / failed` 汇总行。
 
 报告包含 moon 版本、生成时间、总测试数/通过/失败，以及每个测试包的全部测试名清单。
 
@@ -265,7 +280,9 @@ subject.on_completed()
 |---|:--:|:--:|:--:|---|
 | 协议 / 摘要 / JSON / 签名 / 完整性 / 配置 / 会话 / 动作 / 剪辑板状态机 | ✅ | ✅ | ✅ | 纯逻辑，无平台依赖 |
 | 信封加解密（Fernet）、`RHOP-ENC:` 秘密串 | — | ✅ | — | 走 `node:crypto`；非 js 返回可诊断 `Err`（`BAD_TOKEN`/`""`） |
-| 本地介质 / 端点 / 目录同步 / 镜像 SQLite / 业务 API / 剪贴板真实读写 | — | ✅ | — | 走 `node:fs` / `node:sqlite` / 子进程；非 js 返回可诊断 `Err` 或 `available()=false` |
+| AES-256-GCM 信封密码学（`RhopCipherAesGcmNative`） | — | ✅ | ✅ | js 走 `rhop_js.mbt` `Aes256GcmCipher`；native 走 `cipher_gcm.mbt` 纯 MoonBit 实现，双轨逐字节互操作对拍（v0.4.5） |
+| 本地介质 / 端点 / 目录同步 / 业务 API / 剪贴板真实读写 | — | ✅ | — | 走 `node:fs` / 子进程；非 js 返回可诊断 `Err` 或 `available()=false` |
+| 镜像 SQLite（`MirrorDB` / `SqliteTaskStore`） | — | ✅ | ✅ | js 走 `node:sqlite`；native 走仓内 `sqlite/` 包（SQLite 3.54.1 vendor，v0.4.8）；wasm 返回可诊断 `Err` |
 | 文件监控 `RhopWatcher` | — | ✅ | ✅ | wasm 无 monitor 后端，`start()` 返回可诊断 `Err`；可用 `process_file()` 手动处理 |
 | `ClipboardFileSync::run_forever` 周期轮询 | 首轮 | ✅ | 首轮 | 非 js 无定时器，订阅后只推首轮 |
 
@@ -302,7 +319,7 @@ let task_id = req.submit("job-002", payload).unwrap_or_else(fn() { abort("submit
 let result = req.get_result(task_id)
 ```
 
-> 完整签名与逐参数语义见 [DOC.md](DOC.md) 的「rhop」章节；与 vools 的逐符号对照见
+> 完整签名与逐参数语义见 [DOC.md](docs/DOC.md) 的「rhop」章节；与 vools 的逐符号对照见
 > `fist-mbt/docs/2026-10-27-rhop-vools-parity-matrix.md`。
 
 ### 与 vools-rhop 0.9.0 的对照与差异摘要
@@ -320,7 +337,7 @@ let result = req.get_result(task_id)
 | 3 | **错误表达**：vools 抛异常，本项目一律 `Result[_, String]` | 错误文本保留可诊断短语（`checksum mismatch` / `缺少必填字段` / `解析失败`） |
 | 4 | **`clipboard.get_clipboard_backend` 形态**：vools 返回 `(read_fn, write_fn, name)` 三元组 | 本项目返回 `&ClipboardBackend?` + `get_clipboard_backend_name()` |
 | 5 | **`run_forever` 形态**：vools 阻塞线程 + `stop_event` | 本项目 `@rx.Observable`（订阅即首轮、`dispose()` 停止），阻塞等价物 `sync_rounds(n)` |
-| 6 | **平台强依赖项**：Fernet、文件系统、SQLite、子进程、剪贴板真实读写 | 仅 js 目标有真实实现；wasm/native API 齐备但显式返回「不可用」 |
+| 6 | **平台强依赖项**：Fernet、文件系统、子进程、剪贴板真实读写 | 仅 js 目标有真实实现；wasm/native API 齐备但显式返回「不可用」（SQLite 例外：js + native 均有真实现，见上方可用性矩阵） |
 | 7 | **不做项**：`secret.py` CLI、SFTP 远端文件操作（`put/get/listdir/...`）、`daemon.main` CLI | 属 P1/P2 或 CLI 范畴，已在矩阵中标 ⛔ 并说明原因 |
 | 8 | **回执按方向分流（D1）**：`send_package` 回执含 `role`、`recv_package` 回执含 `payload` | 矩阵 §4.1 与本表同口径；避免同名字段在收发两个方向语义漂移 |
 | 9 | **文件名白名单 + 删除契约（D6/D7，纯增量）**：`safe_filename` 拒绝路径穿越/纯点号/Windows 设备名；`Session::remove_package` 提供一次性 `res_` 清理 | vools 无这两项；本项目为安全与闭环清理而加 |
@@ -330,13 +347,13 @@ let result = req.get_result(task_id)
 
 ```bash
 moon check                         # 主包类型检查（rhop 包三目标 0 error）
-moon test                          # 默认 wasm 后端（rhop 相关 156 例，全绿）
+moon test                          # 默认 wasm 后端（全模块用例数见下方计数表）
 moon test --target js              # js 后端（本域包合计见下方计数表）
-moon test --target native          # native 后端（rhop 相关 156 例，全绿）
-moon test -p test-suit/rhop_clipboard --target js   # 剪贴板 25 例
-moon test -p test-suit/rhop_vectors --target js     # 互操作产物生产者 2 例
-moon test test-suit/rhop_business --target js       # 业务层 53 例（wasm/native 10 例）
-moon test test-suit/rhop_task --target js           # P2 任务队列 101 例（wasm/native 46 例）
+moon test --target native          # native 后端（先把 sqlite/vendor 前置进 PATH，见「版本与测试环境」）
+moon test -p test-suit/rhop_clipboard --target js   # 剪贴板用例
+moon test -p test-suit/rhop_vectors --target js     # 互操作产物生产者用例
+moon test test-suit/rhop_business --target js       # 业务层用例
+moon test test-suit/rhop_task --target js           # P2 任务队列用例
 moon run demo/rhop_demo --target js -- send <共享目录>   # 端到端 demo（发 5 条加密包）
 bash scripts/test_all.sh           # 跨平台总入口（自动修 PATH，抓三目标汇总行）
 ```
@@ -351,22 +368,21 @@ bash scripts/test_all.sh           # 跨平台总入口（自动修 PATH，抓�
 | `3` | 一步都没执行（`--skip` 全跳过；**不能当 PASS**） |
 | `4` | 构建锁等待超时（`with_moon_lock.sh` 并发冲突；非产品红，重试即可） |
 
-**最新实测计数（2026-10-28 18:1x C4 终态，Windows 11 / moon 0.1.20261016 / node v25.2.1；Windows 与 WSL 四步 `RESULT: PASS`，互操作 `--strict --require-negative` 47/47）**
+**最新实测计数（2026-12-29 验收核验，Windows + MSVC / moon 0.1.20261207；三目标 failed 均为 0）**
 
-> ⚠️ C2 轮并行 lane（crypto/session/business）仍在持续追加测试，**跨 lane 总数会继续变化**；
-> 本表数字为上述快照时点实测，最终数字以 `bash scripts/test_all.sh`（qa 终验）输出为准；
-> 本域（`test-suit/rhop` / `rhop_vectors`）数字在本轮修复后自洽。
+> ⚠️ 下表分包行为 **2026-11-26 C4 快照读数（历史参考，未随本轮重测）**；
+> **当前权威读数 = 项目级行**（本轮实测）或 `moon test` 自己的汇总行。
 
 | 测试包 | 用例数 | 结果 |
 |---|---:|---|
-| `test-suit/rhop`（wasm / js / native） | 159 / 163 / 159 | 全绿 |
-| `test-suit/rhop_vectors`（js，互操作产物生产者） | 0 / 3 / 0 | 全绿 |
-| `test-suit/rhop_js`（js） | 60 | 全绿 |
-| `test-suit/rhop_clipboard`（js） | 25 | 全绿 |
-| `test-suit/rhop_interact`（js） | 28 | 全绿 |
-| `test-suit/rhop_business`（wasm / js / native） | 10 / 69 / 10 | 全绿 |
-| `test-suit/rhop_task`（wasm / js / native，P2a+P2b） | 46 / 103 / 46 | 全绿 |
-| **全模块（项目级）** | **wasm 615 / js 851 / native 615**（C4 终态，双平台一致） | 全绿 |
+| `test-suit/rhop`（wasm / js / native，2026-11-26 快照） | 159 / 163 / 159 | 全绿 |
+| `test-suit/rhop_vectors`（js，互操作产物生产者，2026-11-26 快照） | 0 / 3 / 0 | 全绿 |
+| `test-suit/rhop_js`（js，2026-11-26 快照） | 60 | 全绿 |
+| `test-suit/rhop_clipboard`（js，2026-11-26 快照） | 25 | 全绿 |
+| `test-suit/rhop_interact`（js，2026-11-26 快照） | 28 | 全绿 |
+| `test-suit/rhop_business`（wasm / js / native，2026-11-26 快照） | 10 / 69 / 10 | 全绿 |
+| `test-suit/rhop_task`（wasm / js / native，2026-11-26 快照） | 46 / 103 / 46 | 全绿 |
+| **全模块（项目级）** | **check 0 errors / wasm 695 / js 969 / native 747**（2026-12-29 实测，各含 7 例 `#skip`） | 全绿 |
 
 跨实现一致性由 `test-suit/rhop_js/fixtures/vools_vectors.json`（真实 vools-rhop 生成的 envelope 字节 /
 checksum / canonical JSON / digest / signer 向量）锁定，`scripts/verify_interop.py` 可反向复核。
@@ -383,7 +399,7 @@ checksum / canonical JSON / digest / signer 向量）锁定，`scripts/verify_in
 
 ## 与 Rx-Rust 的差异
 
-- 监控类 API（文件/文件夹监听、`watch_file` / `watch_folder` 等）未移植
+- 监控类 API（文件/文件夹监听、`watch_file` / `watch_folder`）已在 js / native 目标实现（js 走 node fs.watch，native 走平台 FFI）；wasm 目标无后端，返回可诊断 `Err`
 - 时间类操作符基于虚拟时钟而非真实定时器，测试时用 `advance_time(ms)` 推进
 - 背压与线程池调度器在同步模型下为签名占位，语义等价透传/立即执行
 

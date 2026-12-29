@@ -53,7 +53,7 @@ fn main {
 ## 启动与测试
 
 ```bash
-moon check      # 类型检查（零警告零错误）
+moon check      # 类型检查（0 errors；存量告警见 AGENTS 验证链）
 moon test       # 运行全部测试
 ```
 
@@ -70,10 +70,10 @@ moon test       # 运行全部测试
 | 编译目标 | `wasm`（`preferred_target = "wasm"`，见 `moon.mod`） |
 | 测试后端 | `moon test` 默认 wasm 后端；监控 / rhop 相关测试在 `js` 与 `native` 目标 |
 | 库版本 | `vicTop-cw/RX-MBT@0.5.1`（`moon.mod` 的 `version` 字段） |
-| 测试数量 | 全模块 **native 747 / js 969 / wasm 695**（用例总数，各含 7 例 `#skip`；2026-12-20 巡检实测，三目标均 0 失败）；rhop 明细见下方 rhop 章节与矩阵 |
+| 测试数量 | 全模块 **native 747 / js 969 / wasm 695**（用例总数，各含 7 例 `#skip`；2026-12-29 验收核验实测，三目标均 0 失败）；rhop 明细见下方 rhop 章节与矩阵 |
 | 基准测试 | `test-suit/bench`（`#skip` 默认跳过，`moon test -g "bench"` 运行） |
 
-> 工具链版本以 `moon version` 输出为准。版本地板要求 `moon >= 0.1.20260724`（本项目使用了较新的 `moon.mod` / `moon.pkg` 语法与 Feature Flags：`rr_moon_mod, rr_moon_pkg`）；当前巡检基线为 `0.1.20261207`（2026-12-16 全量四步门禁实测通过）。
+> 工具链版本以 `moon version` 输出为准。版本地板要求 `moon >= 0.1.20260724`（本项目使用了较新的 `moon.mod` / `moon.pkg` 语法与 Feature Flags：`rr_moon_mod, rr_moon_pkg`）；当前巡检基线为 `0.1.20261207`（2026-12-29 验收核验全量门禁实测通过）。
 >
 > **native 测试需先让加载器找到 vendor SQLite DLL**：`moon test --target native` 直接跑会以
 > `exit code 0xc0000135 (STATUS_DLL_NOT_FOUND)` 失败（测试二进制链接 `sqlite/vendor/sqlite3.lib`，
@@ -368,7 +368,7 @@ bash scripts/test_all.sh           # 跨平台总入口（自动修 PATH，抓�
 | `3` | 一步都没执行（`--skip` 全跳过；**不能当 PASS**） |
 | `4` | 构建锁等待超时（`with_moon_lock.sh` 并发冲突；非产品红，重试即可） |
 
-**最新实测计数（2026-12-16 巡检，Windows + MSVC / moon 0.1.20261207；三目标 failed 均为 0）**
+**最新实测计数（2026-12-29 验收核验，Windows + MSVC / moon 0.1.20261207；三目标 failed 均为 0）**
 
 > ⚠️ 下表分包行为 **2026-11-26 C4 快照读数（历史参考，未随本轮重测）**；
 > **当前权威读数 = 项目级行**（本轮实测）或 `moon test` 自己的汇总行。
@@ -382,7 +382,7 @@ bash scripts/test_all.sh           # 跨平台总入口（自动修 PATH，抓�
 | `test-suit/rhop_interact`（js，2026-11-26 快照） | 28 | 全绿 |
 | `test-suit/rhop_business`（wasm / js / native，2026-11-26 快照） | 10 / 69 / 10 | 全绿 |
 | `test-suit/rhop_task`（wasm / js / native，2026-11-26 快照） | 46 / 103 / 46 | 全绿 |
-| **全模块（项目级）** | **check 0 errors / wasm 695 / js 969 / native 747**（2026-12-20 实测，各含 7 例 `#skip`） | 全绿 |
+| **全模块（项目级）** | **check 0 errors / wasm 695 / js 969 / native 747**（2026-12-29 实测，各含 7 例 `#skip`） | 全绿 |
 
 跨实现一致性由 `test-suit/rhop_js/fixtures/vools_vectors.json`（真实 vools-rhop 生成的 envelope 字节 /
 checksum / canonical JSON / digest / signer 向量）锁定，`scripts/verify_interop.py` 可反向复核。
@@ -399,7 +399,7 @@ checksum / canonical JSON / digest / signer 向量）锁定，`scripts/verify_in
 
 ## 与 Rx-Rust 的差异
 
-- 监控类 API（文件/文件夹监听、`watch_file` / `watch_folder` 等）未移植
+- 监控类 API（文件/文件夹监听、`watch_file` / `watch_folder`）已在 js / native 目标实现（js 走 node fs.watch，native 走平台 FFI）；wasm 目标无后端，返回可诊断 `Err`
 - 时间类操作符基于虚拟时钟而非真实定时器，测试时用 `advance_time(ms)` 推进
 - 背压与线程池调度器在同步模型下为签名占位，语义等价透传/立即执行
 
