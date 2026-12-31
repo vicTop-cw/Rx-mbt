@@ -680,3 +680,12 @@ MoonBit 侧解码零变更。
 
 ### FIXED(2026-12-20T07:03:50Z / BUG-62, BUG-63, BUG-64, BUG-65)
 - evidence: 真源：rhop_task/task_secrets.mbt（k 收敛到 len + 减法判短值）、rx/ops_error.mbt（指数封顶 30 + Int64 位移 + 饱和乘法 max_delay_ms=1e12）、rhop_task/task_models.mbt（epoch 区间 [-62135596800, 253402300799] 显式拒绝；validate 拒绝 NaN/Inf）、rhop_task/task_queue.mbt（submit 先 validate）。回归锁：test-suit/rhop_task/task_secrets_test.mbt「mask_value 超大 keep 不得原样泄露明文」、test-suit/core/core_test.mbt「retry_with_backoff 退避延迟不得因位移溢出回绕成负数」、test-suit/rhop_task/task_models_test.mbt「parse_iso 拒绝溢出 epoch」、test-suit/rhop_task/task_queue_test.mbt「submit 必须校验记录」，四条修复前分别实测红（"secret-token***" != "***" / 33 != 32 / Some(9223372036854775807) != None / timeout_min=0 返回 Ok）。变异对照 4 项（仓内 temp/ 备份→改坏→跑红→还原→删备份）：去掉 k 钳制并还原乘法判据→红；还原 Int32 位移退避→红；关掉 epoch 区间守卫→红；关掉 submit 校验→红；各自还原后转绿。门禁：js 969/962/7/0、native 747/740/7/0、wasm 695/688/7/0，fmt 门绿。
+## BUG-66 [2026-12-29T03:26:19Z] [medium] FIXED
+- summary: [BUG-66] rx Itor zip 家族先耗一方却仍提前消费其余各方（tuple 求值非短路）
+- detail: 位置：rx/ops_itor_haskell.mbt Itor::zip_with / zip3 / zip_with3 / zip4~zip7 / zip_with4~zip7。实现用 `match (src_a.next(), src_b.next(), ...)` 一次性按元组求值，即使 src_a 已耗尽仍会把 src_b..src_g 各消费一个元素（实测 zip([1], [10,20,30]) 后 b 剩余 [30]，应保留 [20,30]）；Haskell zip 语义要求惰性、短的一侧耗尽即止，不得多消耗任何一方。
+- 修复：所有 zip/zip_with 家族改为逐个 match 取数、任一方 None 立即 return None，不再提前消费后续迭代器。
+- 回归锁：test-suit/itor/itor_haskell_test.mbt 新增「haskell-itor2: zip 短路不再多消费耗尽侧之外的一侧」「haskell-itor2: zip3/zip7 短路不越界消费」（修复前实测 b 剩余 [30] != [20,30]）。
+- reported_by: deveco（T0r4 DevEco 巡检）
+
+### FIXED(2026-12-29T03:26:19Z / BUG-66)
+- evidence: 真源 rx/ops_itor_haskell.mbt（zip_with/zip3/zip_with3/zip4~zip7/zip_with4~zip_with7 共 10 个函数改为顺序 match 短路）。回归锁 test-suit/itor/itor_haskell_test.mbt 两条新增用例（修复前 zip 多消费、b 剩余 [30] != [20,30]）。门禁：js 971/964/7/0（基线 969 + 2）、fmt 门绿、moon check 0 errors。

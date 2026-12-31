@@ -353,10 +353,15 @@ pub fn[T, U, R] Itor::zip_with(
   let src_b = other
   Itor::new(fn() {
     Iter::new(fn() -> R? {
-      match (src_a.next(), src_b.next()) {
-        (Some(a), Some(b)) => Some(f(a, b))
-        _ => None
+      let a = match src_a.next() {
+        Some(x) => x
+        None => return None
       }
+      let b = match src_b.next() {
+        Some(y) => y
+        None => return None
+      }
+      Some(f(a, b))
     })
   })
 }
@@ -1944,10 +1949,19 @@ pub fn[T, U, V] Itor::zip3(
   let src_c = c
   Itor::new(fn() {
     Iter::new(fn() -> (T, U, V)? {
-      match (src_a.next(), src_b.next(), src_c.next()) {
-        (Some(x), Some(y), Some(z)) => Some((x, y, z))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some((x, y, z))
     })
   })
 }
@@ -1966,10 +1980,19 @@ pub fn[T, U, V, R] Itor::zip_with3(
   let src_c = c
   Itor::new(fn() {
     Iter::new(fn() -> R? {
-      match (src_a.next(), src_b.next(), src_c.next()) {
-        (Some(x), Some(y), Some(z)) => Some(f(x, y, z))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some(f(x, y, z))
     })
   })
 }
@@ -2218,10 +2241,23 @@ pub fn[T, U, V, W] Itor::zip4(
   let src_d = d
   Itor::new(fn() {
     Iter::new(fn() -> (T, U, V, W)? {
-      match (src_a.next(), src_b.next(), src_c.next(), src_d.next()) {
-        (Some(x), Some(y), Some(z), Some(w)) => Some((x, y, z, w))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some((x, y, z, w))
     })
   })
 }
@@ -2241,10 +2277,23 @@ pub fn[T, U, V, W, R] Itor::zip_with4(
   let src_d = d
   Itor::new(fn() {
     Iter::new(fn() -> R? {
-      match (src_a.next(), src_b.next(), src_c.next(), src_d.next()) {
-        (Some(x), Some(y), Some(z), Some(w)) => Some(f(x, y, z, w))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some(f(x, y, z, w))
     })
   })
 }
@@ -2288,11 +2337,27 @@ pub fn[T, U, V, W, X] Itor::zip5(
   let src_e = e
   Itor::new(fn() {
     Iter::new(fn() -> (T, U, V, W, X)? {
-      match
-        (src_a.next(), src_b.next(), src_c.next(), src_d.next(), src_e.next()) {
-        (Some(x), Some(y), Some(z), Some(w), Some(v)) => Some((x, y, z, w, v))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v5 = match src_e.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some((x, y, z, w, v5))
     })
   })
 }
@@ -2314,11 +2379,27 @@ pub fn[T, U, V, W, X, R] Itor::zip_with5(
   let src_e = e
   Itor::new(fn() {
     Iter::new(fn() -> R? {
-      match
-        (src_a.next(), src_b.next(), src_c.next(), src_d.next(), src_e.next()) {
-        (Some(x), Some(y), Some(z), Some(w), Some(v)) => Some(f(x, y, z, w, v))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v5 = match src_e.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some(f(x, y, z, w, v5))
     })
   })
 }
@@ -2366,19 +2447,31 @@ pub fn[T, U, V, W, X, Y] Itor::zip6(
   let src_f = f
   Itor::new(fn() {
     Iter::new(fn() -> (T, U, V, W, X, Y)? {
-      match
-        (
-          src_a.next(),
-          src_b.next(),
-          src_c.next(),
-          src_d.next(),
-          src_e.next(),
-          src_f.next(),
-        ) {
-        (Some(x), Some(y), Some(z), Some(w), Some(v), Some(u)) =>
-          Some((x, y, z, w, v, u))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v5 = match src_e.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v6 = match src_f.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some((x, y, z, w, v5, v6))
     })
   })
 }
@@ -2402,19 +2495,31 @@ pub fn[T, U, V, W, X, Y, R] Itor::zip_with6(
   let src_f = f
   Itor::new(fn() {
     Iter::new(fn() -> R? {
-      match
-        (
-          src_a.next(),
-          src_b.next(),
-          src_c.next(),
-          src_d.next(),
-          src_e.next(),
-          src_f.next(),
-        ) {
-        (Some(x), Some(y), Some(z), Some(w), Some(v), Some(u)) =>
-          Some(g(x, y, z, w, v, u))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v5 = match src_e.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v6 = match src_f.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some(g(x, y, z, w, v5, v6))
     })
   })
 }
@@ -2466,20 +2571,35 @@ pub fn[T, U, V, W, X, Y, Z] Itor::zip7(
   let src_g = g
   Itor::new(fn() {
     Iter::new(fn() -> (T, U, V, W, X, Y, Z)? {
-      match
-        (
-          src_a.next(),
-          src_b.next(),
-          src_c.next(),
-          src_d.next(),
-          src_e.next(),
-          src_f.next(),
-          src_g.next(),
-        ) {
-        (Some(x), Some(y), Some(z), Some(w), Some(v), Some(u), Some(t)) =>
-          Some((x, y, z, w, v, u, t))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v5 = match src_e.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v6 = match src_f.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v7 = match src_g.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some((x, y, z, w, v5, v6, v7))
     })
   })
 }
@@ -2505,20 +2625,35 @@ pub fn[T, U, V, W, X, Y, Z, R] Itor::zip_with7(
   let src_g = g
   Itor::new(fn() {
     Iter::new(fn() -> R? {
-      match
-        (
-          src_a.next(),
-          src_b.next(),
-          src_c.next(),
-          src_d.next(),
-          src_e.next(),
-          src_f.next(),
-          src_g.next(),
-        ) {
-        (Some(x), Some(y), Some(z), Some(w), Some(v), Some(u), Some(t)) =>
-          Some(h(x, y, z, w, v, u, t))
-        _ => None
+      let x = match src_a.next() {
+        Some(v) => v
+        None => return None
       }
+      let y = match src_b.next() {
+        Some(v) => v
+        None => return None
+      }
+      let z = match src_c.next() {
+        Some(v) => v
+        None => return None
+      }
+      let w = match src_d.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v5 = match src_e.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v6 = match src_f.next() {
+        Some(v) => v
+        None => return None
+      }
+      let v7 = match src_g.next() {
+        Some(v) => v
+        None => return None
+      }
+      Some(h(x, y, z, w, v5, v6, v7))
     })
   })
 }

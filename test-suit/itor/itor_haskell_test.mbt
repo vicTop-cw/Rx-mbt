@@ -1034,3 +1034,39 @@ test "haskell-itor2: 新增变换操作链式组合" {
     .to_array()
   assert_eq(result, [([1, 2], "a"), ([3, 4], "b"), ([5], "c")])
 }
+
+///|
+test "haskell-itor2: zip 短路不再多消费耗尽侧之外的一侧" {
+  let a = @rx.Itor::from_array([1])
+  let b = @rx.Itor::from_array([10, 20, 30])
+  assert_eq(a.zip(b).to_array(), [(1, 10)])
+  // a 已耗尽后 b 不应再被提前消费（Haskell zip 惰性语义）
+  assert_eq(b.to_array(), [20, 30])
+  let c = @rx.Itor::from_array([1])
+  let d = @rx.Itor::from_array([2])
+  assert_eq(c.zip_with(d, fn(x : Int32, y : Int32) { x + y }).to_array(), [3])
+}
+
+///|
+test "haskell-itor2: zip3/zip7 短路不越界消费" {
+  let a3 = @rx.Itor::from_array([1, 2])
+  let b3 = @rx.Itor::from_array([10, 20, 30])
+  let c3 = @rx.Itor::from_array([100, 200, 300])
+  assert_eq(a3.zip3(b3, c3).to_array(), [(1, 10, 100), (2, 20, 200)])
+  assert_eq(b3.to_array(), [30])
+  assert_eq(c3.to_array(), [300])
+  let a7 = @rx.Itor::from_array([1])
+  let b7 = @rx.Itor::from_array([2, 20])
+  let c7 = @rx.Itor::from_array([3, 30])
+  let d7 = @rx.Itor::from_array([4, 40])
+  let e7 = @rx.Itor::from_array([5, 50])
+  let f7 = @rx.Itor::from_array([6, 60])
+  let g7 = @rx.Itor::from_array([7, 70])
+  assert_eq(a7.zip7(b7, c7, d7, e7, f7, g7).to_array(), [(1, 2, 3, 4, 5, 6, 7)])
+  assert_eq(b7.to_array(), [20])
+  assert_eq(c7.to_array(), [30])
+  assert_eq(d7.to_array(), [40])
+  assert_eq(e7.to_array(), [50])
+  assert_eq(f7.to_array(), [60])
+  assert_eq(g7.to_array(), [70])
+}
