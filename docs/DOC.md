@@ -3,7 +3,7 @@
 > 本文档由 `rx/pkg.generated.mbti`（`moon info` 生成）与源码注释整理，列出全部公开 API 的签名与语义说明。
 > 库版本：`vicTop-cw/RX-MBT@0.5.1`　工具链：`moon 0.1.20261207`　编译目标：`wasm`（rhop 相关 API 另见各条目标标注）
 >
-> 2026-12-29 验收核验：`moon check` 0 errors（含 `--target wasm-gc` 0 errors，存量告警不计失败）；项目级 **wasm 695 / js 969 / native 747** 全绿（各 7 例 `#skip` / 0 failed）；
+> 2026-12-31 复核：`moon check` 0 errors（含 `--target wasm-gc` 0 errors，存量告警不计失败）；项目级 **wasm 697 / js 971 / native 749** 全绿（各 7 例 `#skip` / 0 failed）；
 > C4 终态（2026-11-15，历史快照）：互操作 `verify_interop.py --strict --require-negative` **47/47 PASS**；生成物 determinism PASS（产物已 untrack）。
 
 ## 目录

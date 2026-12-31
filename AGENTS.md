@@ -55,7 +55,7 @@ You can browse and install extra skills here:
   `moon coverage analyze > uncovered.log` to see which parts of your code are
   not covered by tests.
 
-## 本仓验证链（验收核验 2026-12-29，moon 0.1.20261207）
+## 本仓验证链（复核 2026-12-31，moon 0.1.20261207）
 
 按顺序跑，任一步红就停下修：
 
@@ -63,9 +63,9 @@ You can browse and install extra skills here:
 moon fmt --check                       # 格式门（0 表示无改动）
 moon check                             # 类型检查（0 errors；warnings 见下）
 moon build --target js                 # js 后端构建
-moon test --target js                  # js 全量（当前 969 例 / 7 skip / 0 failed）
-$env:PATH = "$PWD\sqlite\vendor;$env:PATH"; moon test --target native   # 747 / 7 / 0
-moon test --target wasm                # 695 / 7 / 0
+moon test --target js                  # js 全量（当前 971 例 / 7 skip / 0 failed）
+$env:PATH = "$PWD\sqlite\vendor;$env:PATH"; moon test --target native   # 749 / 7 / 0
+moon test --target wasm                # 697 / 7 / 0
 moon info && moon fmt                  # 接口与格式化收口（.mbti 无意外 diff 才算安全重构）
 ```
 
