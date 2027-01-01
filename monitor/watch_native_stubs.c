@@ -13,10 +13,12 @@
 // ============================================================================
 
 #include <moonbit.h>
-#include <windows.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+
+#ifdef _WIN32
+#include <windows.h>
 
 // ---------------------------------------------------------------------------
 // 环形缓冲
@@ -416,3 +418,30 @@ MOONBIT_FFI_EXPORT
 int32_t moonbit_watch_active_threads(void) {
   return (int32_t)InterlockedCompareExchange(&g_active_threads, 0, 0);
 }
+
+#else /* 非 Windows：桩实现 —— 符号齐全防链接期 undefined reference；
+         运行时优雅降级：start 空操作、poll 恒 0（无事件，MoonBit 侧拉取循环自然空转）、
+         active_threads 恒 0（无残留）。事件驱动监控目前仅 Windows 提供。 */
+
+MOONBIT_FFI_EXPORT
+void moonbit_watch_start(moonbit_bytes_t path, int32_t recursive) {
+  (void)path;
+  (void)recursive;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t moonbit_watch_poll(moonbit_bytes_t out, int32_t out_cap) {
+  (void)out;
+  (void)out_cap;
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT
+void moonbit_watch_stop(void) {}
+
+MOONBIT_FFI_EXPORT
+int32_t moonbit_watch_active_threads(void) {
+  return 0;
+}
+
+#endif /* _WIN32 */
